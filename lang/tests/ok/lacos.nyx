@@ -1,0 +1,13 @@
+i = 0
+total = 0
+while i < 5:
+    j = 0
+    while true:
+        j = j + 1
+        if j > i:
+            break
+        if j % 2 == 0:
+            continue
+        total = total + j
+    i = i + 1
+print(total)

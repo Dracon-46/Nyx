@@ -1,0 +1,46 @@
+# Primeiro programa em Nyx
+
+print("Olá, Nyx!")
+
+# tipos deduzidos e declarados
+idade = 30
+altura: f64 = 1.75
+ativo = true
+print("idade:", idade, "altura:", altura, "ativo:", ativo)
+
+# função com estilo de indentação (retorno deduzido)
+fn media(a: f64, b: f64):
+    return (a + b) / 2.0
+
+# função com estilo de chaves (retorno declarado, recursiva)
+fn fatorial(n: i64) -> i64 {
+    if n <= 1 {
+        return 1
+    }
+    return n * fatorial(n - 1)
+}
+
+print("média:", media(7.0, 8.5))
+print("10! =", fatorial(10))
+
+# controle de fluxo
+i = 0
+soma = 0
+while i < 10:
+    i = i + 1
+    if i % 2 == 0:
+        continue
+    soma = soma + i
+print("soma dos ímpares até 10:", soma)
+
+nota = 6
+if nota >= 7:
+    print("aprovado")
+elif nota >= 5:
+    print("recuperação")
+else:
+    print("reprovado")
+
+# conversões explícitas entre int e float
+total = 7
+print("metade:", float(total) / 2.0, "inteiro:", int(3.9))

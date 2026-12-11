@@ -1,0 +1,8 @@
+fn quadrado(x: i64):
+    return x * x
+fn nada():
+    print("sem retorno")
+    return
+r = quadrado(12)
+nada()
+print(r)

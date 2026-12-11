@@ -1,0 +1,9 @@
+fn efeito(v: bool) -> bool:
+    print("avaliou", v)
+    return v
+
+a = false and efeito(true)
+b = true or efeito(false)
+c = true and efeito(false)
+print(a, b, c, not c)
+print(true == false, 3 != 4, 2.5 >= 2.5)
