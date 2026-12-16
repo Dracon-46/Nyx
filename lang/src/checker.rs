@@ -78,7 +78,7 @@ fn is_generic(f: &FnDef) -> bool {
     f.params.iter().any(|(_, t)| t.is_none())
 }
 
-const BUILTINS: [&str; 3] = ["print", "int", "float"];
+const BUILTINS: [&str; 7] = ["print", "int", "float", "len", "str", "ord", "chr"];
 
 pub fn check(prog: &Program) -> Result<Checked, CompileError> {
     let mut index = HashMap::new();
@@ -451,6 +451,8 @@ impl<'a> Checker<'a> {
                         }
                         Type::Bool
                     }
+                    // "a" + "b" junta os textos
+                    Add if lt == Type::Str && rt == Type::Str => Type::Str,
                     // os dois lados com o mesmo tipo numérico; o resultado tem esse tipo
                     Add | Sub | Mul | Div | Rem | Pow | FloorDiv => {
                         if lt != rt || !matches!(lt, Type::I64 | Type::F64) {
@@ -480,13 +482,14 @@ impl<'a> Checker<'a> {
                         Type::I64
                     }
                     Lt | Le | Gt | Ge => {
-                        if lt != rt || !matches!(lt, Type::I64 | Type::F64) {
+                        if lt != rt || !matches!(lt, Type::I64 | Type::F64 | Type::Str) {
                             return Err(err(mismatch(lt, rt, "comparação")));
                         }
                         Type::Bool
                     }
                     Eq | Ne => {
-                        if lt != rt || !matches!(lt, Type::I64 | Type::F64 | Type::Bool) {
+                        if lt != rt || !matches!(lt, Type::I64 | Type::F64 | Type::Bool | Type::Str)
+                        {
                             return Err(err(mismatch(lt, rt, "comparação")));
                         }
                         Type::Bool
@@ -494,6 +497,18 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Call(name, args) => self.call(e, name, args)?,
+            ExprKind::Index(value, index) => {
+                self.expect_type(value, Type::Str, "o valor antes de '[ ]'")?;
+                self.expect_type(index, Type::I64, "o índice")?;
+                Type::Str
+            }
+            ExprKind::Slice(value, start, end) => {
+                self.expect_type(value, Type::Str, "o valor antes de '[ ]'")?;
+                for side in [start, end].into_iter().flatten() {
+                    self.expect_type(side, Type::I64, "o limite do pedaço")?;
+                }
+                Type::Str
+            }
         })
     }
 
@@ -513,23 +528,29 @@ impl<'a> Checker<'a> {
                 }
                 Ok(Type::Unit)
             }
-            "int" | "float" => {
+            "int" | "float" | "len" | "str" | "ord" | "chr" => {
                 if args.len() != 1 {
                     return Err(err(format!("'{}' recebe exatamente 1 argumento", name)));
                 }
                 let t = self.expr(&args[0])?;
-                let (from, to) = if name == "int" {
-                    (Type::F64, Type::I64)
-                } else {
-                    (Type::I64, Type::F64)
+                // (tipos aceitos, tipo do resultado)
+                let (accepts, result): (&[Type], Type) = match name {
+                    "int" => (&[Type::F64, Type::Str], Type::I64),
+                    "float" => (&[Type::I64, Type::Str], Type::F64),
+                    "len" | "ord" => (&[Type::Str], Type::I64),
+                    "chr" => (&[Type::I64], Type::Str),
+                    _ => (&[Type::I64, Type::F64, Type::Bool, Type::Str], Type::Str), // str
                 };
-                if t != from {
+                if !accepts.contains(&t) {
+                    let names: Vec<String> = accepts.iter().map(|t| t.to_string()).collect();
                     return Err(err(format!(
-                        "'{}' converte {} em {}; recebeu {}",
-                        name, from, to, t
+                        "'{}' aceita {}; recebeu {}",
+                        name,
+                        names.join(" ou "),
+                        t
                     )));
                 }
-                Ok(to)
+                Ok(result)
             }
             _ => {
                 let i = match self.index.get(name) {
@@ -631,6 +652,16 @@ fn renumber_expr(e: &mut Expr, next: &mut usize) {
                 renumber_expr(a, next);
             }
         }
+        ExprKind::Index(value, index) => {
+            renumber_expr(value, next);
+            renumber_expr(index, next);
+        }
+        ExprKind::Slice(value, start, end) => {
+            renumber_expr(value, next);
+            for side in [start, end].into_iter().flatten() {
+                renumber_expr(side, next);
+            }
+        }
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
@@ -640,6 +671,12 @@ fn renumber_expr(e: &mut Expr, next: &mut usize) {
 }
 
 fn mismatch(l: Type, r: Type, what: &str) -> String {
+    if (l == Type::Str) != (r == Type::Str) && what == "conta" {
+        return format!(
+            "conta não existe para {} e {}; para juntar texto com número, use str(): \"a\" + str(1)",
+            l, r
+        );
+    }
     if l != r && matches!(l, Type::I64 | Type::F64) && matches!(r, Type::I64 | Type::F64) {
         format!(
             "{} entre {} e {}; converta um dos lados com int() ou float()",

@@ -68,6 +68,10 @@ pub enum ExprKind {
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
+    /// texto[i]
+    Index(Box<Expr>, Box<Expr>),
+    /// texto[inicio:fim]; cada lado pode faltar (texto[:3], texto[2:])
+    Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
 }
 
 #[derive(Debug, Clone)]

@@ -43,6 +43,8 @@ bash tests/run_tests.sh
 - `lang/tests/ok/nome.nyx` precisa compilar, rodar e imprimir exatamente o
   conteúdo de `lang/tests/ok/nome.out`.
 - `lang/tests/err/nome.nyx` precisa dar erro de compilação.
+- `lang/tests/falha/nome.nyx` precisa compilar e parar com erro durante a
+  execução; a última linha de erro tem que ser igual a `lang/tests/falha/nome.erro`.
 
 Toda mudança na linguagem vem com pelo menos um teste novo e com a
 `lang/docs/SPEC.md` atualizada.
