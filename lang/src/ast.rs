@@ -109,7 +109,9 @@ pub struct Stmt {
 #[derive(Debug, Clone)]
 pub struct FnDef {
     pub name: String,
-    pub params: Vec<(String, Type)>,
+    /// Parâmetros: nome e tipo. Sem tipo (None), a função é genérica: o
+    /// verificador gera uma cópia para cada combinação de tipos usada nas chamadas.
+    pub params: Vec<(String, Option<Type>)>,
     pub ret: Option<Type>,
     pub body: Vec<Stmt>,
     pub line: usize,
