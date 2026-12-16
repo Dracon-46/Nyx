@@ -1,0 +1,8 @@
+func quadrado(x: int):
+    return x * x
+func nada():
+    print("sem retorno")
+    return
+r = quadrado(12)
+nada()
+print(r)

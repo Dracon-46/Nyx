@@ -1,0 +1,65 @@
+# Ao criar uma tag v*.*.* (ex.: v0.2.0), compila o nyx para Linux e Windows
+# e publica os executáveis numa release do GitHub.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: lang
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arquivo: nyx-linux-x86_64
+            binario: nyx
+          - os: windows-latest
+            arquivo: nyx-windows-x86_64.exe
+            binario: nyx.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - name: Build
+        run: cargo build --release --locked
+      - name: Testes da linguagem
+        run: bash tests/run_tests.sh
+      - name: Renomear o executável
+        run: cp "target/release/${{ matrix.binario }}" "${{ matrix.arquivo }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.arquivo }}
+          path: lang/${{ matrix.arquivo }}
+          if-no-files-found: error
+
+  publicar:
+    name: publicar release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          files: dist/*
+          generate_release_notes: true

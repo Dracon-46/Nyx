@@ -1,0 +1,161 @@
+# Nyx — Especificação v0
+
+Nyx é uma linguagem compilada com escrita simples, no estilo de Python, que gera
+código de máquina nativo via LLVM. Esta é a versão 0: o núcleo mínimo para a
+linguagem funcionar de ponta a ponta. Ela vai crescer junto com o NyxOS.
+
+## Princípios
+
+1. **Fácil de ler:** `x = 3` basta. O compilador deduz o tipo.
+2. **Rápida:** nada é interpretado. Cada operação vira instruções de máquina.
+3. **Versátil:** o mesmo código serve para um script simples e, nas próximas
+   versões, para o núcleo de um sistema operacional (acesso a memória e assembly
+   só quando pedido explicitamente).
+
+## Comentários
+
+```nyx
+# tudo depois de # até o fim da linha é ignorado
+```
+
+## Tipos
+
+| Tipo    | O que guarda                        | Exemplo          |
+|---------|-------------------------------------|------------------|
+| `int`   | inteiro de 64 bits com sinal        | `42`, `-7`       |
+| `float` | número com casas decimais (64 bits) | `3.14`, `1.0`    |
+| `bool`  | verdadeiro ou falso                 | `true`, `false`  |
+| `str`   | texto (na v0, só literais)          | `"olá"`          |
+
+Não existe conversão automática entre `int` e `float`. Para converter:
+`float(x)` e `int(y)` (este último corta as casas decimais).
+
+## Variáveis
+
+Duas formas, à escolha de quem escreve:
+
+```nyx
+idade = 30            # tipo deduzido: int
+altura: float = 1.75    # tipo definido por você
+```
+
+- A primeira atribuição cria a variável. As seguintes só podem guardar valores
+  do mesmo tipo.
+- O escopo é a função inteira (como em Python): uma variável criada dentro de um
+  `if` continua valendo depois dele.
+- Ler uma variável antes de qualquer atribuição a ela é erro de compilação.
+
+## Blocos: indentação ou chaves
+
+Os dois estilos são aceitos. O recomendado é a indentação.
+
+```nyx
+if x > 0:
+    print("positivo")
+else:
+    print("não positivo")
+```
+
+```nyx
+if x > 0 {
+    print("positivo")
+} else {
+    print("não positivo")
+}
+```
+
+Regra: depois de `if`, `elif`, `else`, `while` e `func`, se vier `:` o bloco é
+definido pela indentação; se vier `{`, o bloco vai até o `}` correspondente.
+Dentro de um bloco com chaves, os blocos internos também usam chaves.
+Dentro de chaves, comandos podem ser separados por quebra de linha ou `;`.
+
+## Operadores
+
+| Categoria   | Operadores                                              |
+|-------------|---------------------------------------------------------|
+| Aritméticos | `+  -  *  /  //  ///  %  **`                            |
+| Bit a bit   | `&  \|  ^  ~  <<  >>` (só `int`)                        |
+| Comparação  | `==  !=  <  <=  >  >=`                                  |
+| Lógicos     | `and  or  not`                                          |
+| Atribuição  | `=  +=  -=  *=  /=  //=  ///=  %=  **=  &=  \|=  ^=  <<=  >>=` |
+
+### As três divisões
+
+| Operador | O que faz                                   | Exemplos                              |
+|----------|---------------------------------------------|---------------------------------------|
+| `/`      | entre `int`, corta as casas; entre `float`, divide normal | `7 / 2` = 3, `-7 / 2` = -3, `7.0 / 2.0` = 3.5 |
+| `//`     | arredonda para baixo                        | `7 // 2` = 3, `-7 // 2` = -4, `-7.5 // 2.0` = -4.0 |
+| `///`    | sempre dá `float`; aceita `int` e `float` misturados | `7 /// 2` = 3.5, `1 /// 4` = 0.25 |
+
+`%` é o resto que acompanha o `/`: `-7 % 2` = -1.
+
+### Outras regras
+
+- `**` agrupa da direita para a esquerda (`2 ** 3 ** 2` = 512) e vem antes do
+  sinal (`-2 ** 2` = -4). Entre `int`, expoente negativo dá 0, a não ser com
+  base 1 ou -1.
+- `<<` e `>>` usam só os 6 bits de baixo da quantidade (0 a 63): `1 << 64` = 1.
+  `>>` mantém o sinal: `-16 >> 2` = -4.
+- `x += 1` é o mesmo que `x = x + 1`, e vale igual para os outros compostos.
+- `and` e `or` só avaliam o lado direito quando necessário.
+
+Precedência, da mais fraca para a mais forte:
+`or`, `and`, `not`, comparações, `|`, `^`, `&`, `<< >>`, `+ -`,
+`* / // /// %`, `-x ~x`, `**`.
+
+## Controle de fluxo
+
+```nyx
+if nota >= 7:
+    print("aprovado")
+elif nota >= 5:
+    print("recuperação")
+else:
+    print("reprovado")
+
+i = 0
+while i < 10:
+    i = i + 1
+    if i == 3:
+        continue
+    if i == 8:
+        break
+```
+
+## Funções
+
+```nyx
+func soma(a: int, b: int) -> int:
+    return a + b
+
+func dobro(x: float):          # tipo de retorno deduzido: float
+    return x * 2.0
+
+func saudar():               # sem retorno
+    print("oi")
+```
+
+- Os parâmetros sempre têm tipo declarado.
+- O tipo de retorno é opcional: se omitido, é deduzido dos `return`.
+- Funções recursivas precisam declarar o tipo de retorno (`-> int`).
+- Funções são definidas no nível de cima do arquivo.
+
+## Programa
+
+Os comandos fora de funções formam o programa principal e rodam em ordem, como
+em um script Python. Na v0, funções não enxergam variáveis do programa
+principal.
+
+## Funções embutidas
+
+| Função       | O que faz                                              |
+|--------------|--------------------------------------------------------|
+| `print(...)` | mostra os valores separados por espaço e pula linha    |
+| `int(x)`     | converte `float` em `int`                                |
+| `float(x)`   | converte `int` em `float`                                |
+
+## Fora da v0 (próximas versões)
+
+Listas e arrays, structs, strings dinâmicas, módulos, ponteiros e acesso direto
+à memória, assembly embutido, chamada de funções C (FFI), concorrência, e
+compilação sem sistema operacional por baixo (para o NyxOS).

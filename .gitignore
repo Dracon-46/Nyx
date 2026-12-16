@@ -1,0 +1,7 @@
+# Executáveis gerados por nyx build e pelos benchmarks
+*.exe
+*.pdb
+
+# Sistema e editores
+.DS_Store
+Thumbs.db

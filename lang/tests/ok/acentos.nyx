@@ -1,0 +1,8 @@
+func média(a: float, b: float) -> float:
+    return (a + b) / 2.0
+número = média(2.0, 3.0)
+if número > 2.0:
+    situação = "acima"
+else:
+    situação = "abaixo"
+print(situação, número)

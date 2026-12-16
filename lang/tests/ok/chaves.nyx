@@ -1,0 +1,12 @@
+func maior(a: int, b: int) -> int { if a > b { return a } else { return b } }
+x = 0; y = 5
+while x < 3 {
+    x = x + 1; y = y - 1
+    if x == 2 {
+        print("meio", x, y)
+    }
+    else {
+        print("ponta", x)
+    }
+}
+print(maior(3, 9))
