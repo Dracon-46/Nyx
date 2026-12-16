@@ -1,0 +1,7 @@
+# Floats aparecem como no Python: o menor texto exato, sempre com casa decimal,
+# e notação científica só para expoentes menores que -4 ou maiores que 15.
+print(9.9 + 0.1, 100.0, 1.0, 0.0, -0.0, -2.5)
+print(0.1 + 0.2, 1.0 /// 3, 2.0 /// 3, 0.25, 123456.789)
+print(0.001, 0.0001, 0.00001, 0.000015)
+print(1000000000000000.0, 10000000000000000.0, 12345678901234567890.0)
+print(float(7), float(-3), 1.5 * 1000000.0)
