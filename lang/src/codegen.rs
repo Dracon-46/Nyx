@@ -23,6 +23,7 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
         loops: Vec::new(),
         ret_ty: Type::Unit,
         is_main: false,
+        self_call: None,
     };
     let mut body = String::new();
     for f in &prog.fns {
@@ -77,6 +78,39 @@ fn fn_symbol(name: &str) -> String {
     format!("@\"nyx_fn_{}\"", name)
 }
 
+/// Nome da cópia usada no inlining recursivo (veja `Gen::function`).
+fn copy_symbol(name: &str) -> String {
+    format!("@\"nyx_fn_{}.copia\"", name)
+}
+
+/// A função `name` chama a si mesma em algum lugar destes comandos?
+fn calls_itself(stmts: &[Stmt], name: &str) -> bool {
+    stmts.iter().any(|s| stmt_calls(s, name))
+}
+
+fn stmt_calls(s: &Stmt, name: &str) -> bool {
+    match &s.kind {
+        StmtKind::Assign { value, .. } => expr_calls(value, name),
+        StmtKind::Expr(e) => expr_calls(e, name),
+        StmtKind::If { branches, else_body } => {
+            branches.iter().any(|(c, b)| expr_calls(c, name) || calls_itself(b, name))
+                || else_body.as_ref().map_or(false, |b| calls_itself(b, name))
+        }
+        StmtKind::While { cond, body } => expr_calls(cond, name) || calls_itself(body, name),
+        StmtKind::Return(Some(e)) => expr_calls(e, name),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
+    }
+}
+
+fn expr_calls(e: &Expr, name: &str) -> bool {
+    match &e.kind {
+        ExprKind::Call(f, args) => f == name || args.iter().any(|a| expr_calls(a, name)),
+        ExprKind::Unary(_, x) => expr_calls(x, name),
+        ExprKind::Binary(_, l, r) => expr_calls(l, name) || expr_calls(r, name),
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Var(_) => false,
+    }
+}
+
 fn encode_string(s: &str) -> (String, usize) {
     let mut out = String::new();
     let bytes = s.as_bytes();
@@ -110,6 +144,9 @@ struct Gen<'a> {
     loops: Vec<(String, String)>, // (rótulo do teste, rótulo de saída)
     ret_ty: Type,
     is_main: bool,
+    /// Enquanto gera uma função recursiva: (nome dela, símbolo para onde vão
+    /// as chamadas a ela mesma). Fora disso, None.
+    self_call: Option<(String, String)>,
 }
 
 impl<'a> Gen<'a> {
@@ -171,13 +208,34 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Inlining recursivo: o LLVM não cola uma função recursiva dentro dela
+    /// mesma. Então, se `f` chama a si mesma, emitimos duas funções iguais que
+    /// chamam uma à outra (f → f.copia → f). O LLVM cola a cópia dentro de `f`,
+    /// e cada chamada de verdade passa a fazer o trabalho de duas. Se `f` não
+    /// tem efeitos colaterais, o LLVM ainda junta as chamadas repetidas que
+    /// aparecem: fib(n) = fib(n-2) + 2·fib(n-3) + fib(n-4).
     fn function(&mut self, f: &FnDef) {
+        if calls_itself(&f.body, &f.name) {
+            let original = fn_symbol(&f.name);
+            let copy = copy_symbol(&f.name);
+            self.emit_function(f, &original, Some(copy.clone()));
+            self.emit_function(f, &copy, Some(original));
+        } else {
+            self.emit_function(f, &fn_symbol(&f.name), None);
+        }
+        self.self_call = None;
+    }
+
+    fn emit_function(&mut self, f: &FnDef, symbol: &str, self_target: Option<String>) {
         let sig = &self.checked.sigs[&f.name];
         self.ret_ty = sig.ret;
         self.is_main = false;
+        self.self_call = self_target.map(|t| (f.name.clone(), t));
         let params: Vec<String> =
             f.params.iter().enumerate().map(|(i, (_, t))| format!("{} %p{}", llty(*t), i)).collect();
-        let _ = writeln!(self.out, "define {} {}({}) {{", llty(sig.ret), fn_symbol(&f.name), params.join(", "));
+        // internal: só o próprio programa chama esta função, o que libera o
+        // otimizador para colar, mudar ou apagar a função.
+        let _ = writeln!(self.out, "define internal {} {}({}) {{", llty(sig.ret), symbol, params.join(", "));
         self.setup_locals(&f.name, &f.params);
         self.block(&f.body);
         // fim da função sem return explícito
@@ -421,12 +479,17 @@ impl<'a> Gen<'a> {
             _ => {
                 let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
                 let arglist: Vec<String> = vals.iter().map(|v| format!("{} {}", llty(v.ty), v.op)).collect();
+                // Chamada a si mesma dentro de uma função recursiva: vai para a outra cópia.
+                let target = match &self.self_call {
+                    Some((me, other)) if me == name => other.clone(),
+                    _ => fn_symbol(name),
+                };
                 if ty == Type::Unit {
-                    self.emit(&format!("call void {}({})", fn_symbol(name), arglist.join(", ")));
+                    self.emit(&format!("call void {}({})", target, arglist.join(", ")));
                     Val { op: String::new(), ty }
                 } else {
                     let t = self.new_tmp();
-                    self.emit(&format!("{} = call {} {}({})", t, llty(ty), fn_symbol(name), arglist.join(", ")));
+                    self.emit(&format!("{} = call {} {}({})", t, llty(ty), target, arglist.join(", ")));
                     Val { op: t, ty }
                 }
             }

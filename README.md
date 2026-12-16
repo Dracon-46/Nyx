@@ -37,15 +37,22 @@ A especificação completa está em [`lang/docs/SPEC.md`](lang/docs/SPEC.md).
 
 ### Velocidade
 
-Fibonacci recursivo, `fib(35)` (cerca de 30 milhões de chamadas):
+Fibonacci recursivo, `fib(40)` (cerca de 330 milhões de chamadas no algoritmo
+ingênuo), no Windows, melhor de 9 execuções, contando ~15 ms para abrir o processo:
 
-| Linguagem    | Tempo   |
-|--------------|---------|
-| Nyx v0       | ~25 ms  |
-| C (clang -O2)| ~21 ms  |
-| Python 3.13  | ~800 ms |
+| Linguagem          | Tempo   |
+|--------------------|---------|
+| **Nyx v0**         | ~24 ms  |
+| Rust (`rustc -O`)  | ~218 ms |
+| C (`clang -O2`)    | ~276 ms |
 
-Os arquivos estão em `lang/bench/`.
+A diferença vem do **inlining recursivo**: o compilador da Nyx cola uma cópia de
+cada função recursiva dentro dela mesma. Como `fib` não tem efeitos colaterais, o
+LLVM ainda junta as chamadas repetidas: `fib(n) = fib(n-2) + 2·fib(n-3) + fib(n-4)`.
+O clang e o rustc não colam funções recursivas dentro delas mesmas. Em código sem
+recursão, a Nyx gera a mesma máquina que o C.
+
+Os arquivos estão em `lang/bench/` (com `fib(35)`; troque por 40 para repetir a medição).
 
 ## Como usar
 

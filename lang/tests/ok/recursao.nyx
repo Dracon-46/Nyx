@@ -1,0 +1,25 @@
+# Funções recursivas: o compilador cola uma cópia da função dentro dela
+# mesma (inlining recursivo). O resultado e a ordem dos prints não podem mudar.
+
+func fib(n: int) -> int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+# Recursiva com efeito colateral: a ordem dos prints tem que ser mantida.
+func contagem(n: int) -> int:
+    if n == 0:
+        return 0
+    print("ida", n)
+    contagem(n - 1)
+    print("volta", n)
+    return n
+
+func soma_ate(n: int) -> int {
+    if n == 0 { return 0 }
+    return n + soma_ate(n - 1)
+}
+
+print(fib(0), fib(1), fib(2), fib(10), fib(30))
+contagem(3)
+print(soma_ate(100))
