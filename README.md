@@ -1,5 +1,8 @@
 # Nyx
 
+[![CI](https://github.com/Dracon-46/Nyx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Dracon-46/Nyx/actions/workflows/ci.yml)
+[![Licença: Apache 2.0](https://img.shields.io/badge/licen%C3%A7a-Apache%202.0-blue.svg)](LICENSE)
+
 Projeto em três etapas, cada uma construída em cima da anterior:
 
 1. **Nyx** (`lang/`): uma linguagem de programação simples de escrever, como
@@ -88,3 +91,13 @@ lang/
 Listas e arrays, structs, strings dinâmicas, módulos, ponteiros e acesso direto
 à memória, assembly embutido, chamada de funções C, e compilação sem sistema
 operacional por baixo, que é o que o NyxOS vai precisar.
+
+## Contribuindo
+
+Veja [CONTRIBUTING.md](CONTRIBUTING.md): toda mudança entra por pull request na
+`main`, com CI no Linux e no Windows. Falhas de segurança:
+[SECURITY.md](SECURITY.md).
+
+## Licença
+
+[Apache 2.0](LICENSE).

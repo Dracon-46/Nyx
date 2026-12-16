@@ -1,0 +1,33 @@
+name: Bug
+description: Algo no compilador ou na linguagem não funciona como deveria
+labels: [bug]
+body:
+  - type: textarea
+    id: programa
+    attributes:
+      label: Programa .nyx
+      description: O menor programa que mostra o problema.
+      render: nyx
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: O que deveria acontecer
+    validations:
+      required: true
+  - type: textarea
+    id: aconteceu
+    attributes:
+      label: O que aconteceu
+      description: Saída do programa ou mensagem de erro, completa.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: sistema
+    attributes:
+      label: Sistema e versões
+      placeholder: "Windows 11, nyx 0.1.0, clang 23.1.7"
+    validations:
+      required: true

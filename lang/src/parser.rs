@@ -9,7 +9,11 @@ use crate::error::CompileError;
 use crate::lexer::{Tok, Token};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Program, CompileError> {
-    let mut p = Parser { toks: tokens, pos: 0, next_id: 0 };
+    let mut p = Parser {
+        toks: tokens,
+        pos: 0,
+        next_id: 0,
+    };
     p.program()
 }
 
@@ -66,7 +70,11 @@ impl Parser {
         if self.check(t) {
             Ok(self.advance())
         } else {
-            Err(self.err_here(format!("esperava {}, encontrei {}", what, describe(self.peek()))))
+            Err(self.err_here(format!(
+                "esperava {}, encontrei {}",
+                what,
+                describe(self.peek())
+            )))
         }
     }
 
@@ -98,7 +106,11 @@ impl Parser {
             }
             self.skip_separators();
         }
-        Ok(Program { fns, main, expr_count: self.next_id })
+        Ok(Program {
+            fns,
+            main,
+            expr_count: self.next_id,
+        })
     }
 
     fn fn_def(&mut self) -> PResult<FnDef> {
@@ -109,7 +121,10 @@ impl Parser {
         if !self.check(&Tok::RParen) {
             loop {
                 let pname = self.ident("o nome do parâmetro")?;
-                self.expect(&Tok::Colon, "':' e um tipo depois do nome do parâmetro (ex.: x: int)")?;
+                self.expect(
+                    &Tok::Colon,
+                    "':' e um tipo depois do nome do parâmetro (ex.: x: int)",
+                )?;
                 let ty = self.type_name()?;
                 params.push((pname, ty));
                 if !self.eat(&Tok::Comma) {
@@ -118,9 +133,20 @@ impl Parser {
             }
         }
         self.expect(&Tok::RParen, "')'")?;
-        let ret = if self.eat(&Tok::Arrow) { Some(self.type_name()?) } else { None };
+        let ret = if self.eat(&Tok::Arrow) {
+            Some(self.type_name()?)
+        } else {
+            None
+        };
         let body = self.block()?;
-        Ok(FnDef { name, params, ret, body, line: start.line, col: start.col })
+        Ok(FnDef {
+            name,
+            params,
+            ret,
+            body,
+            line: start.line,
+            col: start.col,
+        })
     }
 
     fn ident(&mut self, what: &str) -> PResult<String> {
@@ -129,7 +155,9 @@ impl Parser {
                 self.advance();
                 Ok(s)
             }
-            other => Err(self.err_here(format!("esperava {}, encontrei {}", what, describe(&other)))),
+            other => {
+                Err(self.err_here(format!("esperava {}, encontrei {}", what, describe(&other))))
+            }
         }
     }
 
@@ -141,7 +169,11 @@ impl Parser {
             "float" => Ok(Type::F64),
             "bool" => Ok(Type::Bool),
             "str" => Ok(Type::Str),
-            _ => Err(CompileError::new(l, c, format!("tipo desconhecido '{}'", name))),
+            _ => Err(CompileError::new(
+                l,
+                c,
+                format!("tipo desconhecido '{}'", name),
+            )),
         }
     }
 
@@ -168,7 +200,9 @@ impl Parser {
                     return Err(self.err_here("esperava '}'"));
                 }
                 if self.check(&Tok::Func) {
-                    return Err(self.err_here("funções só podem ser definidas no nível de fora, não dentro de blocos"));
+                    return Err(self.err_here(
+                        "funções só podem ser definidas no nível de fora, não dentro de blocos",
+                    ));
                 }
                 body.push(self.stmt()?);
                 self.skip_separators();
@@ -176,7 +210,10 @@ impl Parser {
             self.advance(); // }
             Ok(body)
         } else {
-            Err(self.err_here(format!("esperava ':' ou '{{' para abrir um bloco, encontrei {}", describe(self.peek()))))
+            Err(self.err_here(format!(
+                "esperava ':' ou '{{' para abrir um bloco, encontrei {}",
+                describe(self.peek())
+            )))
         }
     }
 
@@ -200,10 +237,17 @@ impl Parser {
     fn stmt(&mut self) -> PResult<Stmt> {
         let (line, col) = self.here();
         let kind = match self.peek().clone() {
-            Tok::Func => return Err(self.err_here("funções só podem ser definidas no nível de fora, não dentro de blocos")),
+            Tok::Func => {
+                return Err(self.err_here(
+                    "funções só podem ser definidas no nível de fora, não dentro de blocos",
+                ));
+            }
             Tok::Return => {
                 self.advance();
-                if matches!(self.peek(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Dedent | Tok::Eof) {
+                if matches!(
+                    self.peek(),
+                    Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Dedent | Tok::Eof
+                ) {
                     StmtKind::Return(None)
                 } else {
                     StmtKind::Return(Some(self.expr()?))
@@ -222,11 +266,19 @@ impl Parser {
                 self.advance();
                 let cond = self.expr()?;
                 let body = self.block()?;
-                return Ok(Stmt { kind: StmtKind::While { cond, body }, line, col });
+                return Ok(Stmt {
+                    kind: StmtKind::While { cond, body },
+                    line,
+                    col,
+                });
             }
             Tok::Ident(name) if matches!(self.peek_at(1), Tok::Assign | Tok::Colon) => {
                 self.advance();
-                let ty = if self.eat(&Tok::Colon) { Some(self.type_name()?) } else { None };
+                let ty = if self.eat(&Tok::Colon) {
+                    Some(self.type_name()?)
+                } else {
+                    None
+                };
                 self.expect(&Tok::Assign, "'='")?;
                 let value = self.expr()?;
                 StmtKind::Assign { name, ty, value }
@@ -237,8 +289,16 @@ impl Parser {
                 let op = compound_op(&self.advance().tok).unwrap();
                 let right = self.expr()?;
                 let left = self.mk(ExprKind::Var(name.clone()), name_tok.line, name_tok.col);
-                let value = self.mk(ExprKind::Binary(op, Box::new(left), Box::new(right)), line, col);
-                StmtKind::Assign { name, ty: None, value }
+                let value = self.mk(
+                    ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                    line,
+                    col,
+                );
+                StmtKind::Assign {
+                    name,
+                    ty: None,
+                    value,
+                }
             }
             _ => StmtKind::Expr(self.expr()?),
         };
@@ -253,7 +313,10 @@ impl Parser {
                 Ok(())
             }
             Tok::RBrace | Tok::Dedent | Tok::Eof => Ok(()),
-            other => Err(self.err_here(format!("esperava o fim da linha, encontrei {}", describe(other)))),
+            other => Err(self.err_here(format!(
+                "esperava o fim da linha, encontrei {}",
+                describe(other)
+            ))),
         }
     }
 
@@ -276,7 +339,14 @@ impl Parser {
                 break;
             }
         }
-        Ok(Stmt { kind: StmtKind::If { branches, else_body }, line, col })
+        Ok(Stmt {
+            kind: StmtKind::If {
+                branches,
+                else_body,
+            },
+            line,
+            col,
+        })
     }
 
     // ---------- expressões ----------
@@ -286,7 +356,12 @@ impl Parser {
     }
 
     fn mk(&mut self, kind: ExprKind, line: usize, col: usize) -> Expr {
-        Expr { id: self.new_id(), kind, line, col }
+        Expr {
+            id: self.new_id(),
+            kind,
+            line,
+            col,
+        }
     }
 
     fn or_expr(&mut self) -> PResult<Expr> {
@@ -294,7 +369,11 @@ impl Parser {
         while self.check(&Tok::Or) {
             let t = self.advance();
             let right = self.and_expr()?;
-            left = self.mk(ExprKind::Binary(BinOp::Or, Box::new(left), Box::new(right)), t.line, t.col);
+            left = self.mk(
+                ExprKind::Binary(BinOp::Or, Box::new(left), Box::new(right)),
+                t.line,
+                t.col,
+            );
         }
         Ok(left)
     }
@@ -304,7 +383,11 @@ impl Parser {
         while self.check(&Tok::And) {
             let t = self.advance();
             let right = self.not_expr()?;
-            left = self.mk(ExprKind::Binary(BinOp::And, Box::new(left), Box::new(right)), t.line, t.col);
+            left = self.mk(
+                ExprKind::Binary(BinOp::And, Box::new(left), Box::new(right)),
+                t.line,
+                t.col,
+            );
         }
         Ok(left)
     }
@@ -330,21 +413,31 @@ impl Parser {
         while let Some(op) = op_of(self.peek()) {
             let t = self.advance();
             let right = next(self)?;
-            left = self.mk(ExprKind::Binary(op, Box::new(left), Box::new(right)), t.line, t.col);
+            left = self.mk(
+                ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                t.line,
+                t.col,
+            );
         }
         Ok(left)
     }
 
     fn bitor_expr(&mut self) -> PResult<Expr> {
-        self.left_assoc(Self::bitxor_expr, |t| (t == &Tok::Pipe).then_some(BinOp::BitOr))
+        self.left_assoc(Self::bitxor_expr, |t| {
+            (t == &Tok::Pipe).then_some(BinOp::BitOr)
+        })
     }
 
     fn bitxor_expr(&mut self) -> PResult<Expr> {
-        self.left_assoc(Self::bitand_expr, |t| (t == &Tok::Caret).then_some(BinOp::BitXor))
+        self.left_assoc(Self::bitand_expr, |t| {
+            (t == &Tok::Caret).then_some(BinOp::BitXor)
+        })
     }
 
     fn bitand_expr(&mut self) -> PResult<Expr> {
-        self.left_assoc(Self::shift_expr, |t| (t == &Tok::Amp).then_some(BinOp::BitAnd))
+        self.left_assoc(Self::shift_expr, |t| {
+            (t == &Tok::Amp).then_some(BinOp::BitAnd)
+        })
     }
 
     fn shift_expr(&mut self) -> PResult<Expr> {
@@ -368,10 +461,17 @@ impl Parser {
         };
         let t = self.advance();
         let right = self.bitor_expr()?;
-        if matches!(self.peek(), Tok::EqEq | Tok::NotEq | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge) {
+        if matches!(
+            self.peek(),
+            Tok::EqEq | Tok::NotEq | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+        ) {
             return Err(self.err_here("comparações encadeadas não são aceitas; use 'and'"));
         }
-        Ok(self.mk(ExprKind::Binary(op, Box::new(left), Box::new(right)), t.line, t.col))
+        Ok(self.mk(
+            ExprKind::Binary(op, Box::new(left), Box::new(right)),
+            t.line,
+            t.col,
+        ))
     }
 
     fn add_expr(&mut self) -> PResult<Expr> {
@@ -384,7 +484,11 @@ impl Parser {
             };
             let t = self.advance();
             let right = self.mul_expr()?;
-            left = self.mk(ExprKind::Binary(op, Box::new(left), Box::new(right)), t.line, t.col);
+            left = self.mk(
+                ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                t.line,
+                t.col,
+            );
         }
     }
 
@@ -401,7 +505,11 @@ impl Parser {
             };
             let t = self.advance();
             let right = self.unary_expr()?;
-            left = self.mk(ExprKind::Binary(op, Box::new(left), Box::new(right)), t.line, t.col);
+            left = self.mk(
+                ExprKind::Binary(op, Box::new(left), Box::new(right)),
+                t.line,
+                t.col,
+            );
         }
     }
 
@@ -424,7 +532,11 @@ impl Parser {
         if self.check(&Tok::StarStar) {
             let t = self.advance();
             let exp = self.unary_expr()?;
-            return Ok(self.mk(ExprKind::Binary(BinOp::Pow, Box::new(base), Box::new(exp)), t.line, t.col));
+            return Ok(self.mk(
+                ExprKind::Binary(BinOp::Pow, Box::new(base), Box::new(exp)),
+                t.line,
+                t.col,
+            ));
         }
         Ok(base)
     }
@@ -461,7 +573,11 @@ impl Parser {
                 }
             }
             other => {
-                return Err(CompileError::new(line, col, format!("esperava uma expressão, encontrei {}", describe(&other))))
+                return Err(CompileError::new(
+                    line,
+                    col,
+                    format!("esperava uma expressão, encontrei {}", describe(&other)),
+                ));
             }
         };
         Ok(self.mk(kind, line, col))

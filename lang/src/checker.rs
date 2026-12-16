@@ -59,15 +59,27 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
     let mut index = HashMap::new();
     for (i, f) in prog.fns.iter().enumerate() {
         if BUILTINS.contains(&f.name.as_str()) {
-            return Err(CompileError::new(f.line, f.col, format!("'{}' é o nome de uma função embutida", f.name)));
+            return Err(CompileError::new(
+                f.line,
+                f.col,
+                format!("'{}' é o nome de uma função embutida", f.name),
+            ));
         }
         if index.insert(f.name.clone(), i).is_some() {
-            return Err(CompileError::new(f.line, f.col, format!("a função '{}' foi definida duas vezes", f.name)));
+            return Err(CompileError::new(
+                f.line,
+                f.col,
+                format!("a função '{}' foi definida duas vezes", f.name),
+            ));
         }
         let mut seen = Vec::new();
         for (p, _) in &f.params {
             if seen.contains(p) {
-                return Err(CompileError::new(f.line, f.col, format!("o parâmetro '{}' aparece repetido", p)));
+                return Err(CompileError::new(
+                    f.line,
+                    f.col,
+                    format!("o parâmetro '{}' aparece repetido", p),
+                ));
             }
             seen.push(p.clone());
         }
@@ -100,11 +112,22 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
     for (i, f) in prog.fns.iter().enumerate() {
         sigs.insert(
             f.name.clone(),
-            Signature { params: f.params.iter().map(|p| p.1).collect(), ret: c.rets[i].unwrap() },
+            Signature {
+                params: f.params.iter().map(|p| p.1).collect(),
+                ret: c.rets[i].unwrap(),
+            },
         );
     }
-    let expr_types = c.expr_types.into_iter().map(|t| t.unwrap_or(Type::Unit)).collect();
-    Ok(Checked { expr_types, sigs, locals: c.locals })
+    let expr_types = c
+        .expr_types
+        .into_iter()
+        .map(|t| t.unwrap_or(Type::Unit))
+        .collect();
+    Ok(Checked {
+        expr_types,
+        sigs,
+        locals: c.locals,
+    })
 }
 
 impl<'a> Checker<'a> {
@@ -124,9 +147,12 @@ impl<'a> Checker<'a> {
                     None => Err(CompileError::new(
                         f.line,
                         f.col,
-                        format!("a função '{}' é recursiva; declare o tipo de retorno (ex.: -> int)", f.name),
+                        format!(
+                            "a função '{}' é recursiva; declare o tipo de retorno (ex.: -> int)",
+                            f.name
+                        ),
                     )),
-                }
+                };
             }
             State::Pending => {}
         }
@@ -157,7 +183,10 @@ impl<'a> Checker<'a> {
                         return Err(CompileError::new(
                             *l,
                             *c,
-                            format!("a função '{}' devolve {} aqui, mas devolveu {} antes", f.name, t, ret),
+                            format!(
+                                "a função '{}' devolve {} aqui, mas devolveu {} antes",
+                                f.name, t, ret
+                            ),
                         ));
                     }
                 }
@@ -182,7 +211,11 @@ impl<'a> Checker<'a> {
             StmtKind::Assign { name, ty, value } => {
                 let vt = self.expr(value)?;
                 if vt == Type::Unit {
-                    return Err(CompileError::new(value.line, value.col, "esta expressão não tem valor"));
+                    return Err(CompileError::new(
+                        value.line,
+                        value.col,
+                        "esta expressão não tem valor",
+                    ));
                 }
                 let existing = self.ctx().vars.get(name).copied();
                 match (existing, ty) {
@@ -191,7 +224,7 @@ impl<'a> Checker<'a> {
                             s.line,
                             s.col,
                             format!("'{}' já tem o tipo {}; não pode virar {}", name, old, t),
-                        ))
+                        ));
                     }
                     (Some(old), _) => {
                         if vt != old {
@@ -208,7 +241,10 @@ impl<'a> Checker<'a> {
                             return Err(CompileError::new(
                                 value.line,
                                 value.col,
-                                format!("'{}' foi declarada como {}, mas este valor é {}", name, t, vt),
+                                format!(
+                                    "'{}' foi declarada como {}, mas este valor é {}",
+                                    name, t, vt
+                                ),
                             ));
                         }
                         let ctx = self.ctx();
@@ -220,7 +256,10 @@ impl<'a> Checker<'a> {
             StmtKind::Expr(e) => {
                 self.expr(e)?;
             }
-            StmtKind::If { branches, else_body } => {
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
                 for (cond, body) in branches {
                     self.expect_type(cond, Type::Bool, "a condição")?;
                     self.block(body)?;
@@ -241,21 +280,26 @@ impl<'a> Checker<'a> {
                     None => Type::Unit,
                 };
                 let ctx = self.ctx();
-                if let Some(decl) = ctx.declared_ret {
-                    if t != decl {
-                        let msg = if decl == Type::Unit && ctx.found_rets.is_empty() && value.is_some() {
-                            "o programa principal não pode devolver um valor".to_string()
-                        } else {
-                            format!("esta função devolve {}, mas este valor é {}", decl, t)
-                        };
-                        return Err(CompileError::new(s.line, s.col, msg));
-                    }
+                if let Some(decl) = ctx.declared_ret
+                    && t != decl
+                {
+                    let msg = if decl == Type::Unit && ctx.found_rets.is_empty() && value.is_some()
+                    {
+                        "o programa principal não pode devolver um valor".to_string()
+                    } else {
+                        format!("esta função devolve {}, mas este valor é {}", decl, t)
+                    };
+                    return Err(CompileError::new(s.line, s.col, msg));
                 }
                 ctx.found_rets.push((t, s.line, s.col));
             }
             StmtKind::Break | StmtKind::Continue => {
                 if self.ctx().loop_depth == 0 {
-                    return Err(CompileError::new(s.line, s.col, "'break'/'continue' fora de um laço"));
+                    return Err(CompileError::new(
+                        s.line,
+                        s.col,
+                        "'break'/'continue' fora de um laço",
+                    ));
                 }
             }
         }
@@ -265,7 +309,11 @@ impl<'a> Checker<'a> {
     fn expect_type(&mut self, e: &Expr, want: Type, what: &str) -> Result<(), CompileError> {
         let t = self.expr(e)?;
         if t != want {
-            return Err(CompileError::new(e.line, e.col, format!("{} precisa ser {}, mas é {}", what, want, t)));
+            return Err(CompileError::new(
+                e.line,
+                e.col,
+                format!("{} precisa ser {}, mas é {}", what, want, t),
+            ));
         }
         Ok(())
     }
@@ -285,7 +333,12 @@ impl<'a> Checker<'a> {
             ExprKind::Str(_) => Type::Str,
             ExprKind::Var(name) => match self.ctx().vars.get(name) {
                 Some(t) => *t,
-                None => return Err(err(format!("a variável '{}' é usada antes de receber um valor", name))),
+                None => {
+                    return Err(err(format!(
+                        "a variável '{}' é usada antes de receber um valor",
+                        name
+                    )));
+                }
             },
             ExprKind::Unary(op, inner) => {
                 let t = self.expr(inner)?;
@@ -293,9 +346,18 @@ impl<'a> Checker<'a> {
                     (UnOp::Neg, Type::I64) | (UnOp::Neg, Type::F64) => t,
                     (UnOp::Not, Type::Bool) => Type::Bool,
                     (UnOp::BitNot, Type::I64) => Type::I64,
-                    (UnOp::BitNot, _) => return Err(err(format!("'~' só funciona com int, mas recebeu {}", t))),
-                    (UnOp::Neg, _) => return Err(err(format!("não dá para inverter o sinal de um valor do tipo {}", t))),
-                    (UnOp::Not, _) => return Err(err(format!("'not' precisa de bool, mas recebeu {}", t))),
+                    (UnOp::BitNot, _) => {
+                        return Err(err(format!("'~' só funciona com int, mas recebeu {}", t)));
+                    }
+                    (UnOp::Neg, _) => {
+                        return Err(err(format!(
+                            "não dá para inverter o sinal de um valor do tipo {}",
+                            t
+                        )));
+                    }
+                    (UnOp::Not, _) => {
+                        return Err(err(format!("'not' precisa de bool, mas recebeu {}", t)));
+                    }
                 }
             }
             ExprKind::Binary(op, l, r) => {
@@ -305,7 +367,10 @@ impl<'a> Checker<'a> {
                 match op {
                     And | Or => {
                         if lt != Type::Bool || rt != Type::Bool {
-                            return Err(err(format!("'and'/'or' precisam de bool dos dois lados, mas receberam {} e {}", lt, rt)));
+                            return Err(err(format!(
+                                "'and'/'or' precisam de bool dos dois lados, mas receberam {} e {}",
+                                lt, rt
+                            )));
                         }
                         Type::Bool
                     }
@@ -318,14 +383,22 @@ impl<'a> Checker<'a> {
                     }
                     // /// aceita int e float misturados e sempre dá float
                     FloatDiv => {
-                        if !matches!(lt, Type::I64 | Type::F64) || !matches!(rt, Type::I64 | Type::F64) {
-                            return Err(err(format!("'///' precisa de números dos dois lados, mas recebeu {} e {}", lt, rt)));
+                        if !matches!(lt, Type::I64 | Type::F64)
+                            || !matches!(rt, Type::I64 | Type::F64)
+                        {
+                            return Err(err(format!(
+                                "'///' precisa de números dos dois lados, mas recebeu {} e {}",
+                                lt, rt
+                            )));
                         }
                         Type::F64
                     }
                     BitAnd | BitOr | BitXor | Shl | Shr => {
                         if lt != Type::I64 || rt != Type::I64 {
-                            return Err(err(format!("operações bit a bit só funcionam com int, mas receberam {} e {}", lt, rt)));
+                            return Err(err(format!(
+                                "operações bit a bit só funcionam com int, mas receberam {} e {}",
+                                lt, rt
+                            )));
                         }
                         Type::I64
                     }
@@ -354,7 +427,11 @@ impl<'a> Checker<'a> {
                 for a in args {
                     let t = self.expr(a)?;
                     if t == Type::Unit {
-                        return Err(CompileError::new(a.line, a.col, "esta expressão não tem valor para imprimir"));
+                        return Err(CompileError::new(
+                            a.line,
+                            a.col,
+                            "esta expressão não tem valor para imprimir",
+                        ));
                     }
                 }
                 Ok(Type::Unit)
@@ -364,9 +441,16 @@ impl<'a> Checker<'a> {
                     return Err(err(format!("'{}' recebe exatamente 1 argumento", name)));
                 }
                 let t = self.expr(&args[0])?;
-                let (from, to) = if name == "int" { (Type::F64, Type::I64) } else { (Type::I64, Type::F64) };
+                let (from, to) = if name == "int" {
+                    (Type::F64, Type::I64)
+                } else {
+                    (Type::I64, Type::F64)
+                };
                 if t != from {
-                    return Err(err(format!("'{}' converte {} em {}; recebeu {}", name, from, to, t)));
+                    return Err(err(format!(
+                        "'{}' converte {} em {}; recebeu {}",
+                        name, from, to, t
+                    )));
                 }
                 Ok(to)
             }
@@ -391,7 +475,10 @@ impl<'a> Checker<'a> {
                         return Err(CompileError::new(
                             a.line,
                             a.col,
-                            format!("o argumento '{}' de '{}' precisa ser {}, mas é {}", pname, name, pt, t),
+                            format!(
+                                "o argumento '{}' de '{}' precisa ser {}, mas é {}",
+                                pname, name, pt, t
+                            ),
                         ));
                     }
                 }
@@ -403,7 +490,10 @@ impl<'a> Checker<'a> {
 
 fn mismatch(l: Type, r: Type, what: &str) -> String {
     if l != r && matches!(l, Type::I64 | Type::F64) && matches!(r, Type::I64 | Type::F64) {
-        format!("{} entre {} e {}; converta um dos lados com int() ou float()", what, l, r)
+        format!(
+            "{} entre {} e {}; converta um dos lados com int() ou float()",
+            what, l, r
+        )
     } else {
         format!("{} não existe para {} e {}", what, l, r)
     }

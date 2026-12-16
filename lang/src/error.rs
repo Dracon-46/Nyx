@@ -9,7 +9,11 @@ pub struct CompileError {
 
 impl CompileError {
     pub fn new(line: usize, col: usize, msg: impl Into<String>) -> Self {
-        CompileError { line, col, msg: msg.into() }
+        CompileError {
+            line,
+            col,
+            msg: msg.into(),
+        }
     }
 
     /// Formata o erro mostrando a linha do código e um ^ embaixo da posição.

@@ -1,0 +1,22 @@
+name: Recurso novo
+description: Proponha algo novo para a linguagem, o compilador ou o NyxOS
+labels: [recurso]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Que problema isso resolve
+    validations:
+      required: true
+  - type: textarea
+    id: proposta
+    attributes:
+      label: Como ficaria
+      description: Se for sintaxe nova, mostre um exemplo em Nyx.
+      render: nyx
+    validations:
+      required: true
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Alternativas consideradas

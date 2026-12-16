@@ -37,7 +37,11 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
     ir.push_str("; gerado pelo compilador Nyx v0\n\n");
     for (i, s) in g.strings.iter().enumerate() {
         let (lit, len) = encode_string(s);
-        let _ = writeln!(ir, "@.str.{} = private unnamed_addr constant [{} x i8] c\"{}\"", i, len, lit);
+        let _ = writeln!(
+            ir,
+            "@.str.{} = private unnamed_addr constant [{} x i8] c\"{}\"",
+            i, len, lit
+        );
     }
     ir.push_str(RUNTIME_DECLS);
     ir.push_str(HELPERS);
@@ -147,9 +151,14 @@ fn stmt_calls(s: &Stmt, name: &str) -> bool {
     match &s.kind {
         StmtKind::Assign { value, .. } => expr_calls(value, name),
         StmtKind::Expr(e) => expr_calls(e, name),
-        StmtKind::If { branches, else_body } => {
-            branches.iter().any(|(c, b)| expr_calls(c, name) || calls_itself(b, name))
-                || else_body.as_ref().map_or(false, |b| calls_itself(b, name))
+        StmtKind::If {
+            branches,
+            else_body,
+        } => {
+            branches
+                .iter()
+                .any(|(c, b)| expr_calls(c, name) || calls_itself(b, name))
+                || else_body.as_ref().is_some_and(|b| calls_itself(b, name))
         }
         StmtKind::While { cond, body } => expr_calls(cond, name) || calls_itself(body, name),
         StmtKind::Return(Some(e)) => expr_calls(e, name),
@@ -162,7 +171,11 @@ fn expr_calls(e: &Expr, name: &str) -> bool {
         ExprKind::Call(f, args) => f == name || args.iter().any(|a| expr_calls(a, name)),
         ExprKind::Unary(_, x) => expr_calls(x, name),
         ExprKind::Binary(_, l, r) => expr_calls(l, name) || expr_calls(r, name),
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Var(_) => false,
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Var(_) => false,
     }
 }
 
@@ -246,7 +259,12 @@ impl<'a> Gen<'a> {
         self.vars.clear();
         self.tmp = 0;
         self.start_block("entry");
-        let locals = self.checked.locals.get(fn_name).cloned().unwrap_or_default();
+        let locals = self
+            .checked
+            .locals
+            .get(fn_name)
+            .cloned()
+            .unwrap_or_default();
         for (i, (name, ty)) in locals.iter().enumerate() {
             if self.vars.contains_key(name) {
                 continue;
@@ -286,11 +304,21 @@ impl<'a> Gen<'a> {
         self.ret_ty = sig.ret;
         self.is_main = false;
         self.self_call = self_target.map(|t| (f.name.clone(), t));
-        let params: Vec<String> =
-            f.params.iter().enumerate().map(|(i, (_, t))| format!("{} %p{}", llty(*t), i)).collect();
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, (_, t))| format!("{} %p{}", llty(*t), i))
+            .collect();
         // internal: só o próprio programa chama esta função, o que libera o
         // otimizador para colar, mudar ou apagar a função.
-        let _ = writeln!(self.out, "define internal {} {}({}) {{", llty(sig.ret), symbol, params.join(", "));
+        let _ = writeln!(
+            self.out,
+            "define internal {} {}({}) {{",
+            llty(sig.ret),
+            symbol,
+            params.join(", ")
+        );
         self.setup_locals(&f.name, &f.params);
         self.block(&f.body);
         // fim da função sem return explícito
@@ -333,7 +361,10 @@ impl<'a> Gen<'a> {
             StmtKind::Expr(e) => {
                 self.expr(e);
             }
-            StmtKind::If { branches, else_body } => {
+            StmtKind::If {
+                branches,
+                else_body,
+            } => {
                 let end = self.new_label("endif");
                 for (cond, body) in branches {
                     let c = self.expr(cond);
@@ -358,7 +389,10 @@ impl<'a> Gen<'a> {
                 self.branch_to(&test);
                 self.start_block(&test);
                 let c = self.expr(cond);
-                self.terminate(&format!("br i1 {}, label %{}, label %{}", c.op, body_l, end));
+                self.terminate(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    c.op, body_l, end
+                ));
                 self.start_block(&body_l);
                 self.loops.push((test.clone(), end.clone()));
                 self.block(body);
@@ -397,12 +431,24 @@ impl<'a> Gen<'a> {
     fn expr(&mut self, e: &Expr) -> Val {
         let ty = self.ty_of(e);
         match &e.kind {
-            ExprKind::Int(v) => Val { op: v.to_string(), ty },
-            ExprKind::Float(v) => Val { op: format!("0x{:016X}", v.to_bits()), ty },
-            ExprKind::Bool(b) => Val { op: if *b { "true" } else { "false" }.into(), ty },
+            ExprKind::Int(v) => Val {
+                op: v.to_string(),
+                ty,
+            },
+            ExprKind::Float(v) => Val {
+                op: format!("0x{:016X}", v.to_bits()),
+                ty,
+            },
+            ExprKind::Bool(b) => Val {
+                op: if *b { "true" } else { "false" }.into(),
+                ty,
+            },
             ExprKind::Str(s) => {
                 self.strings.push(s.clone());
-                Val { op: format!("@.str.{}", self.strings.len() - 1), ty }
+                Val {
+                    op: format!("@.str.{}", self.strings.len() - 1),
+                    ty,
+                }
             }
             ExprKind::Var(name) => {
                 let (slot, vty) = self.vars[name].clone();
@@ -440,8 +486,14 @@ impl<'a> Gen<'a> {
         // casos genéricos de comparação).
         let inst = match (op, float) {
             (Pow, false) => Some(format!("call i64 @nyx_pow_i64(i64 {}, i64 {})", a.op, b.op)),
-            (Pow, true) => Some(format!("call double @llvm.pow.f64(double {}, double {})", a.op, b.op)),
-            (FloorDiv, false) => Some(format!("call i64 @nyx_floordiv_i64(i64 {}, i64 {})", a.op, b.op)),
+            (Pow, true) => Some(format!(
+                "call double @llvm.pow.f64(double {}, double {})",
+                a.op, b.op
+            )),
+            (FloorDiv, false) => Some(format!(
+                "call i64 @nyx_floordiv_i64(i64 {}, i64 {})",
+                a.op, b.op
+            )),
             (FloorDiv, true) => {
                 let q = self.new_tmp();
                 self.emit(&format!("{} = fdiv double {}, {}", q, a.op, b.op));
@@ -449,8 +501,8 @@ impl<'a> Gen<'a> {
             }
             (FloatDiv, _) => {
                 // converte para float o lado que for int, depois divide
-                let x = self.to_float(a.clone());
-                let y = self.to_float(b.clone());
+                let x = self.as_float(a.clone());
+                let y = self.as_float(b.clone());
                 Some(format!("fdiv double {}, {}", x, y))
             }
             (BitAnd, _) => Some(format!("and i64 {}, {}", a.op, b.op)),
@@ -515,7 +567,7 @@ impl<'a> Gen<'a> {
     }
 
     /// Devolve o valor como float: se for int, converte com `sitofp`.
-    fn to_float(&mut self, v: Val) -> String {
+    fn as_float(&mut self, v: Val) -> String {
         if v.ty == Type::F64 {
             return v.op;
         }
@@ -535,7 +587,10 @@ impl<'a> Gen<'a> {
         } else {
             (end.clone(), rhs.clone(), "true")
         };
-        self.terminate(&format!("br i1 {}, label %{}, label %{}", a.op, on_true, on_false));
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            a.op, on_true, on_false
+        ));
         self.start_block(&rhs);
         let b = self.expr(r);
         let from_right = self.cur_block.clone();
@@ -546,7 +601,10 @@ impl<'a> Gen<'a> {
             "{} = phi i1 [ {}, %{} ], [ {}, %{} ]",
             t, short_val, from_left, b.op, from_right
         ));
-        Val { op: t, ty: Type::Bool }
+        Val {
+            op: t,
+            ty: Type::Bool,
+        }
     }
 
     fn call(&mut self, name: &str, args: &[Expr], ty: Type) -> Val {
@@ -566,7 +624,10 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("call void @{}({} {})", f, llty(v.ty), v.op));
                 }
                 self.emit("call void @nyx_print_end()");
-                Val { op: String::new(), ty: Type::Unit }
+                Val {
+                    op: String::new(),
+                    ty: Type::Unit,
+                }
             }
             "int" => {
                 let v = self.expr(&args[0]);
@@ -582,7 +643,10 @@ impl<'a> Gen<'a> {
             }
             _ => {
                 let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
-                let arglist: Vec<String> = vals.iter().map(|v| format!("{} {}", llty(v.ty), v.op)).collect();
+                let arglist: Vec<String> = vals
+                    .iter()
+                    .map(|v| format!("{} {}", llty(v.ty), v.op))
+                    .collect();
                 // Chamada a si mesma dentro de uma função recursiva: vai para a outra cópia.
                 let target = match &self.self_call {
                     Some((me, other)) if me == name => other.clone(),
@@ -590,10 +654,19 @@ impl<'a> Gen<'a> {
                 };
                 if ty == Type::Unit {
                     self.emit(&format!("call void {}({})", target, arglist.join(", ")));
-                    Val { op: String::new(), ty }
+                    Val {
+                        op: String::new(),
+                        ty,
+                    }
                 } else {
                     let t = self.new_tmp();
-                    self.emit(&format!("{} = call {} {}({})", t, llty(ty), target, arglist.join(", ")));
+                    self.emit(&format!(
+                        "{} = call {} {}({})",
+                        t,
+                        llty(ty),
+                        target,
+                        arglist.join(", ")
+                    ));
                     Val { op: t, ty }
                 }
             }

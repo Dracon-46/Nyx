@@ -13,12 +13,14 @@ mod lexer;
 mod parser;
 
 use std::path::{Path, PathBuf};
-use std::process::{exit, Command};
+use std::process::{Command, exit};
 
 const RUNTIME_C: &str = include_str!("../runtime/nyx_rt.c");
 
 fn usage() -> ! {
-    eprintln!("Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx>\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>");
+    eprintln!(
+        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx>\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>"
+    );
     exit(2);
 }
 
@@ -52,7 +54,10 @@ fn link(ir: &str, out: &Path) {
     std::fs::write(&ll, ir).expect("não consegui gravar o IR");
     std::fs::write(&rt, RUNTIME_C).expect("não consegui gravar o runtime");
     let mut cmd = Command::new("clang");
-    cmd.args(["-O2", "-Wno-override-module", "-o"]).arg(out).arg(&ll).arg(&rt);
+    cmd.args(["-O2", "-Wno-override-module", "-o"])
+        .arg(out)
+        .arg(&ll)
+        .arg(&rt);
     // No Linux a matemática (isnan, isinf) fica numa biblioteca separada, a libm.
     // No Windows ela já faz parte da biblioteca C padrão, e "-lm" não existe.
     if !cfg!(windows) {
@@ -67,7 +72,10 @@ fn link(ir: &str, out: &Path) {
             exit(1);
         }
         Err(e) => {
-            eprintln!("erro: não consegui rodar o clang: {} (o LLVM/clang está instalado?)", e);
+            eprintln!(
+                "erro: não consegui rodar o clang: {} (o LLVM/clang está instalado?)",
+                e
+            );
             exit(1);
         }
     }

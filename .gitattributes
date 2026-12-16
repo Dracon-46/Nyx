@@ -1,0 +1,6 @@
+# Todo arquivo de texto fica com \n no repositório, em qualquer sistema.
+# Isso evita que os .out dos testes ganhem \r\n no Windows.
+* text=auto eol=lf
+
+*.exe binary
+*.png binary

@@ -80,10 +80,20 @@ pub struct Expr {
 
 #[derive(Debug, Clone)]
 pub enum StmtKind {
-    Assign { name: String, ty: Option<Type>, value: Expr },
+    Assign {
+        name: String,
+        ty: Option<Type>,
+        value: Expr,
+    },
     Expr(Expr),
-    If { branches: Vec<(Expr, Vec<Stmt>)>, else_body: Option<Vec<Stmt>> },
-    While { cond: Expr, body: Vec<Stmt> },
+    If {
+        branches: Vec<(Expr, Vec<Stmt>)>,
+        else_body: Option<Vec<Stmt>>,
+    },
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
     Return(Option<Expr>),
     Break,
     Continue,

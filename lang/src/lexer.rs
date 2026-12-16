@@ -4,6 +4,7 @@
 //! - indentação (como Python): gera tokens `Indent`/`Dedent` quando o recuo muda;
 //! - chaves: dentro de `{ }` a indentação é ignorada e as quebras de linha
 //!   viram separadores de comandos.
+//!
 //! Dentro de `( )` as quebras de linha são ignoradas, então uma chamada pode
 //! ocupar várias linhas.
 
@@ -161,7 +162,8 @@ impl<'a> Lexer<'a> {
             return;
         }
         match self.out.last().map(|t| &t.tok) {
-            None | Some(Tok::Newline) | Some(Tok::Indent) | Some(Tok::LBrace) | Some(Tok::Semi) => {}
+            None | Some(Tok::Newline) | Some(Tok::Indent) | Some(Tok::LBrace) | Some(Tok::Semi) => {
+            }
             _ => self.push(Tok::Newline, line, col),
         }
     }
@@ -224,7 +226,11 @@ impl<'a> Lexer<'a> {
                 match c {
                     ' ' => width += 1,
                     '\t' => {
-                        return Err(self.err(self.line, width + 1, "tab não é permitido; use espaços"))
+                        return Err(self.err(
+                            self.line,
+                            width + 1,
+                            "tab não é permitido; use espaços",
+                        ));
                     }
                     _ => break,
                 }
@@ -258,7 +264,11 @@ impl<'a> Lexer<'a> {
                     self.push(Tok::Dedent, line, 1);
                 }
                 if width != *self.indents.last().unwrap() {
-                    return Err(self.err(line, width + 1, "a indentação não bate com nenhum bloco de fora"));
+                    return Err(self.err(
+                        line,
+                        width + 1,
+                        "a indentação não bate com nenhum bloco de fora",
+                    ));
                 }
             }
             return Ok(());
@@ -275,7 +285,7 @@ impl<'a> Lexer<'a> {
                     s.push(c);
                 }
                 self.bump();
-            } else if c == '.' && !is_float && self.peek2().map_or(false, |d| d.is_ascii_digit()) {
+            } else if c == '.' && !is_float && self.peek2().is_some_and(|d| d.is_ascii_digit()) {
                 is_float = true;
                 s.push(c);
                 self.bump();
@@ -284,7 +294,9 @@ impl<'a> Lexer<'a> {
             }
         }
         if is_float {
-            let v: f64 = s.parse().map_err(|_| self.err(line, col, "número com ponto inválido"))?;
+            let v: f64 = s
+                .parse()
+                .map_err(|_| self.err(line, col, "número com ponto inválido"))?;
             self.push(Tok::Float(v), line, col);
         } else {
             let v: i64 = s
@@ -301,7 +313,9 @@ impl<'a> Lexer<'a> {
         let mut s = String::new();
         loop {
             match self.bump() {
-                None | Some('\n') => return Err(self.err(line, col, "texto sem aspas de fechamento")),
+                None | Some('\n') => {
+                    return Err(self.err(line, col, "texto sem aspas de fechamento"));
+                }
                 Some('"') => break,
                 Some('\\') => match self.bump() {
                     Some('n') => s.push('\n'),
@@ -309,7 +323,13 @@ impl<'a> Lexer<'a> {
                     Some('\\') => s.push('\\'),
                     Some('"') => s.push('"'),
                     Some('0') => s.push('\0'),
-                    _ => return Err(self.err(self.line, self.col, "barra invertida desconhecida dentro do texto")),
+                    _ => {
+                        return Err(self.err(
+                            self.line,
+                            self.col,
+                            "barra invertida desconhecida dentro do texto",
+                        ));
+                    }
                 },
                 Some(c) => s.push(c),
             }
@@ -374,7 +394,11 @@ impl<'a> Lexer<'a> {
             Tok::LParen => self.brackets.push('('),
             Tok::LBrace => self.brackets.push('{'),
             Tok::RParen | Tok::RBrace => {
-                let (open, close) = if tok == Tok::RParen { ('(', ')') } else { ('{', '}') };
+                let (open, close) = if tok == Tok::RParen {
+                    ('(', ')')
+                } else {
+                    ('{', '}')
+                };
                 match self.brackets.pop() {
                     Some(b) if b == open => {}
                     _ => return Err(self.err(line, col, format!("'{}' inesperado", close))),
