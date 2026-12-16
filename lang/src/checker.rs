@@ -7,7 +7,14 @@
 //! - Resultado: uma tabela com o tipo de cada expressão (pelo id) e a lista de
 //!   variáveis de cada função, usada pelo gerador de código.
 
+//! - Função com parâmetro sem tipo (`func soma(a, b)`) é genérica: para cada
+//!   combinação de tipos usada nas chamadas, o verificador cria uma cópia
+//!   concreta (`soma<int,int>`, `soma<float,float>`) e verifica essa cópia
+//!   (monomorfização, como no Rust e nos templates de C++). Uma função
+//!   genérica que nunca é chamada não é verificada.
+
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::ast::*;
 use crate::error::CompileError;
@@ -26,6 +33,12 @@ pub struct Checked {
     pub sigs: HashMap<String, Signature>,
     /// variáveis de cada função (nome, tipo), na ordem em que aparecem
     pub locals: HashMap<String, Vec<(String, Type)>>,
+    /// Funções concretas, que o gerador transforma em código: as que têm
+    /// todos os tipos escritos e as cópias das genéricas (`soma<int,int>`).
+    pub fns: Vec<FnDef>,
+    /// Para cada chamada a uma função do usuário (pelo id da expressão), o
+    /// nome da função concreta chamada: "dobro" ou "soma<int,int>".
+    pub call_targets: HashMap<usize, String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,12 +58,24 @@ struct FnCtx {
 
 struct Checker<'a> {
     prog: &'a Program,
+    /// nome escrito no programa -> posição em prog.fns
     index: HashMap<String, usize>,
+    /// funções concretas; state e rets andam junto (mesma posição)
+    fns: Vec<Rc<FnDef>>,
+    /// nome concreto ("soma<int,int>") -> posição em fns
+    by_name: HashMap<String, usize>,
     state: Vec<State>,
     rets: Vec<Option<Type>>,
     expr_types: Vec<Option<Type>>,
+    /// próximo id livre para as expressões das cópias
+    next_id: usize,
     locals: HashMap<String, Vec<(String, Type)>>,
+    call_targets: HashMap<usize, String>,
     ctx: Vec<FnCtx>,
+}
+
+fn is_generic(f: &FnDef) -> bool {
+    f.params.iter().any(|(_, t)| t.is_none())
 }
 
 const BUILTINS: [&str; 3] = ["print", "int", "float"];
@@ -87,13 +112,24 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
     let mut c = Checker {
         prog,
         index,
-        state: vec![State::Pending; prog.fns.len()],
-        rets: prog.fns.iter().map(|f| f.ret).collect(),
+        fns: Vec::new(),
+        by_name: HashMap::new(),
+        state: Vec::new(),
+        rets: Vec::new(),
         expr_types: vec![None; prog.expr_count],
+        next_id: prog.expr_count,
         locals: HashMap::new(),
+        call_targets: HashMap::new(),
         ctx: Vec::new(),
     };
-    for i in 0..prog.fns.len() {
+    // Funções com todos os tipos escritos são verificadas mesmo que ninguém
+    // as chame. As genéricas só viram cópias quando são chamadas.
+    for f in &prog.fns {
+        if !is_generic(f) {
+            c.add_concrete(f.clone());
+        }
+    }
+    for i in 0..c.fns.len() {
         c.check_fn(i)?;
     }
     // programa principal
@@ -109,15 +145,20 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
     c.locals.insert(MAIN.to_string(), ctx.order);
 
     let mut sigs = HashMap::new();
-    for (i, f) in prog.fns.iter().enumerate() {
+    for (i, f) in c.fns.iter().enumerate() {
         sigs.insert(
             f.name.clone(),
             Signature {
-                params: f.params.iter().map(|p| p.1).collect(),
+                params: f.params.iter().map(|p| concrete(p.1)).collect(),
                 ret: c.rets[i].unwrap(),
             },
         );
     }
+    let fns = c
+        .fns
+        .into_iter()
+        .map(|f| Rc::try_unwrap(f).unwrap_or_else(|rc| (*rc).clone()))
+        .collect();
     let expr_types = c
         .expr_types
         .into_iter()
@@ -127,7 +168,14 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
         expr_types,
         sigs,
         locals: c.locals,
+        fns,
+        call_targets: c.call_targets,
     })
+}
+
+/// Tipo de um parâmetro de função concreta (sempre existe nelas).
+fn concrete(t: Option<Type>) -> Type {
+    t.expect("função concreta tem todos os parâmetros com tipo")
 }
 
 impl<'a> Checker<'a> {
@@ -135,10 +183,39 @@ impl<'a> Checker<'a> {
         self.ctx.last_mut().unwrap()
     }
 
-    /// Verifica a função i e devolve seu tipo de retorno.
+    /// Registra uma função concreta e devolve sua posição em `fns`.
+    fn add_concrete(&mut self, f: FnDef) -> usize {
+        let i = self.fns.len();
+        self.by_name.insert(f.name.clone(), i);
+        self.state.push(State::Pending);
+        self.rets.push(f.ret);
+        self.fns.push(Rc::new(f));
+        i
+    }
+
+    /// Cópia concreta da função genérica `f` para os tipos `types`.
+    /// Cria a cópia na primeira vez; depois, reaproveita.
+    fn instance(&mut self, f: &FnDef, types: &[Type]) -> usize {
+        let names: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let name = format!("{}<{}>", f.name, names.join(","));
+        if let Some(&i) = self.by_name.get(&name) {
+            return i;
+        }
+        let mut copy = f.clone();
+        copy.name = name;
+        for (param, t) in copy.params.iter_mut().zip(types) {
+            param.1 = Some(*t);
+        }
+        // Ids novos: cada cópia guarda os tipos das suas expressões em
+        // posições próprias da tabela (a + b é int numa cópia e float em outra).
+        renumber_block(&mut copy.body, &mut self.next_id);
+        self.expr_types.resize(self.next_id, None);
+        self.add_concrete(copy)
+    }
+
+    /// Verifica a função concreta i e devolve seu tipo de retorno.
     fn check_fn(&mut self, i: usize) -> Result<Type, CompileError> {
-        let prog = self.prog;
-        let f = &prog.fns[i];
+        let f = Rc::clone(&self.fns[i]);
         match self.state[i] {
             State::Done => return Ok(self.rets[i].unwrap()),
             State::InProgress => {
@@ -165,8 +242,8 @@ impl<'a> Checker<'a> {
             loop_depth: 0,
         };
         for (name, ty) in &f.params {
-            ctx.vars.insert(name.clone(), *ty);
-            ctx.order.push((name.clone(), *ty));
+            ctx.vars.insert(name.clone(), concrete(*ty));
+            ctx.order.push((name.clone(), concrete(*ty)));
         }
         self.ctx.push(ctx);
         let result = self.block(&f.body);
@@ -469,9 +546,19 @@ impl<'a> Checker<'a> {
                         args.len()
                     )));
                 }
+                let mut types = Vec::new();
                 for (a, (pname, pt)) in args.iter().zip(&f.params) {
                     let t = self.expr(a)?;
-                    if t != *pt {
+                    if t == Type::Unit {
+                        return Err(CompileError::new(
+                            a.line,
+                            a.col,
+                            "esta expressão não tem valor",
+                        ));
+                    }
+                    if let Some(pt) = pt
+                        && t != *pt
+                    {
                         return Err(CompileError::new(
                             a.line,
                             a.col,
@@ -481,10 +568,74 @@ impl<'a> Checker<'a> {
                             ),
                         ));
                     }
+                    types.push(t);
                 }
-                self.check_fn(i)
+                // Qual função concreta esta chamada usa: a própria, ou a cópia
+                // da genérica para estes tipos de argumento.
+                let target = if is_generic(f) {
+                    self.instance(f, &types)
+                } else {
+                    self.by_name[name]
+                };
+                self.call_targets
+                    .insert(e.id, self.fns[target].name.clone());
+                self.check_fn(target)
             }
         }
+    }
+}
+
+/// Dá ids novos (a partir de `next`) a todas as expressões destes comandos.
+fn renumber_block(stmts: &mut [Stmt], next: &mut usize) {
+    for s in stmts {
+        renumber_stmt(s, next);
+    }
+}
+
+fn renumber_stmt(s: &mut Stmt, next: &mut usize) {
+    match &mut s.kind {
+        StmtKind::Assign { value, .. } => renumber_expr(value, next),
+        StmtKind::Expr(e) => renumber_expr(e, next),
+        StmtKind::If {
+            branches,
+            else_body,
+        } => {
+            for (cond, body) in branches {
+                renumber_expr(cond, next);
+                renumber_block(body, next);
+            }
+            if let Some(body) = else_body {
+                renumber_block(body, next);
+            }
+        }
+        StmtKind::While { cond, body } => {
+            renumber_expr(cond, next);
+            renumber_block(body, next);
+        }
+        StmtKind::Return(Some(e)) => renumber_expr(e, next),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+    }
+}
+
+fn renumber_expr(e: &mut Expr, next: &mut usize) {
+    e.id = *next;
+    *next += 1;
+    match &mut e.kind {
+        ExprKind::Unary(_, x) => renumber_expr(x, next),
+        ExprKind::Binary(_, l, r) => {
+            renumber_expr(l, next);
+            renumber_expr(r, next);
+        }
+        ExprKind::Call(_, args) => {
+            for a in args {
+                renumber_expr(a, next);
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Var(_) => {}
     }
 }
 

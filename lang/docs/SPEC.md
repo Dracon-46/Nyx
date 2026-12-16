@@ -133,9 +133,23 @@ func dobro(x: float):          # tipo de retorno deduzido: float
 
 func saudar():               # sem retorno
     print("oi")
+
+func maior(a, b):            # parâmetros sem tipo: a função é genérica
+    if a > b:
+        return a
+    return b
+
+print(maior(3, 7))           # usa maior<int,int>
+print(maior(2.5, 1.0))       # usa maior<float,float>
 ```
 
-- Os parâmetros sempre têm tipo declarado.
+- O tipo dos parâmetros é opcional. Uma função com algum parâmetro sem tipo é
+  **genérica**: para cada combinação de tipos usada nas chamadas, o compilador
+  gera uma cópia própria (`maior<int,int>`, `maior<float,float>`). Cada cópia é
+  tão rápida quanto uma função com os tipos escritos, porque nada é decidido
+  durante a execução.
+- Uma função genérica só é verificada quando é chamada, e os erros apontam a
+  linha dentro dela (ex.: `maior("a", 1)` dá erro em `a > b`).
 - O tipo de retorno é opcional: se omitido, é deduzido dos `return`.
 - Funções recursivas precisam declarar o tipo de retorno (`-> int`).
 - Funções são definidas no nível de cima do arquivo.

@@ -26,7 +26,7 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
         self_call: None,
     };
     let mut body = String::new();
-    for f in &prog.fns {
+    for f in &checked.fns {
         g.function(f);
         body.push_str(&std::mem::take(&mut g.out));
     }
@@ -142,35 +142,45 @@ fn copy_symbol(name: &str) -> String {
     format!("@\"nyx_fn_{}.copia\"", name)
 }
 
-/// A função `name` chama a si mesma em algum lugar destes comandos?
-fn calls_itself(stmts: &[Stmt], name: &str) -> bool {
-    stmts.iter().any(|s| stmt_calls(s, name))
+/// A função concreta `name` chama a si mesma em algum lugar destes comandos?
+/// `targets` é a tabela do verificador: chamada (id) -> função concreta chamada.
+type Targets = HashMap<usize, String>;
+
+fn calls_itself(stmts: &[Stmt], name: &str, targets: &Targets) -> bool {
+    stmts.iter().any(|s| stmt_calls(s, name, targets))
 }
 
-fn stmt_calls(s: &Stmt, name: &str) -> bool {
+fn stmt_calls(s: &Stmt, name: &str, targets: &Targets) -> bool {
     match &s.kind {
-        StmtKind::Assign { value, .. } => expr_calls(value, name),
-        StmtKind::Expr(e) => expr_calls(e, name),
+        StmtKind::Assign { value, .. } => expr_calls(value, name, targets),
+        StmtKind::Expr(e) => expr_calls(e, name, targets),
         StmtKind::If {
             branches,
             else_body,
         } => {
             branches
                 .iter()
-                .any(|(c, b)| expr_calls(c, name) || calls_itself(b, name))
-                || else_body.as_ref().is_some_and(|b| calls_itself(b, name))
+                .any(|(c, b)| expr_calls(c, name, targets) || calls_itself(b, name, targets))
+                || else_body
+                    .as_ref()
+                    .is_some_and(|b| calls_itself(b, name, targets))
         }
-        StmtKind::While { cond, body } => expr_calls(cond, name) || calls_itself(body, name),
-        StmtKind::Return(Some(e)) => expr_calls(e, name),
+        StmtKind::While { cond, body } => {
+            expr_calls(cond, name, targets) || calls_itself(body, name, targets)
+        }
+        StmtKind::Return(Some(e)) => expr_calls(e, name, targets),
         StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
     }
 }
 
-fn expr_calls(e: &Expr, name: &str) -> bool {
+fn expr_calls(e: &Expr, name: &str, targets: &Targets) -> bool {
     match &e.kind {
-        ExprKind::Call(f, args) => f == name || args.iter().any(|a| expr_calls(a, name)),
-        ExprKind::Unary(_, x) => expr_calls(x, name),
-        ExprKind::Binary(_, l, r) => expr_calls(l, name) || expr_calls(r, name),
+        ExprKind::Call(_, args) => {
+            targets.get(&e.id).is_some_and(|t| t == name)
+                || args.iter().any(|a| expr_calls(a, name, targets))
+        }
+        ExprKind::Unary(_, x) => expr_calls(x, name, targets),
+        ExprKind::Binary(_, l, r) => expr_calls(l, name, targets) || expr_calls(r, name, targets),
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
@@ -288,7 +298,7 @@ impl<'a> Gen<'a> {
     /// tem efeitos colaterais, o LLVM ainda junta as chamadas repetidas que
     /// aparecem: fib(n) = fib(n-2) + 2·fib(n-3) + fib(n-4).
     fn function(&mut self, f: &FnDef) {
-        if calls_itself(&f.body, &f.name) {
+        if calls_itself(&f.body, &f.name, &self.checked.call_targets) {
             let original = fn_symbol(&f.name);
             let copy = copy_symbol(&f.name);
             self.emit_function(f, &original, Some(copy.clone()));
@@ -304,11 +314,11 @@ impl<'a> Gen<'a> {
         self.ret_ty = sig.ret;
         self.is_main = false;
         self.self_call = self_target.map(|t| (f.name.clone(), t));
-        let params: Vec<String> = f
+        let params: Vec<String> = sig
             .params
             .iter()
             .enumerate()
-            .map(|(i, (_, t))| format!("{} %p{}", llty(*t), i))
+            .map(|(i, t)| format!("{} %p{}", llty(*t), i))
             .collect();
         // internal: só o próprio programa chama esta função, o que libera o
         // otimizador para colar, mudar ou apagar a função.
@@ -319,7 +329,13 @@ impl<'a> Gen<'a> {
             symbol,
             params.join(", ")
         );
-        self.setup_locals(&f.name, &f.params);
+        let typed: Vec<(String, Type)> = f
+            .params
+            .iter()
+            .zip(&sig.params)
+            .map(|((n, _), t)| (n.clone(), *t))
+            .collect();
+        self.setup_locals(&f.name, &typed);
         self.block(&f.body);
         // fim da função sem return explícito
         if !self.terminated {
@@ -469,7 +485,7 @@ impl<'a> Gen<'a> {
                 Val { op: t, ty }
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, ty),
-            ExprKind::Call(name, args) => self.call(name, args, ty),
+            ExprKind::Call(name, args) => self.call(e.id, name, args, ty),
         }
     }
 
@@ -607,7 +623,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn call(&mut self, name: &str, args: &[Expr], ty: Type) -> Val {
+    fn call(&mut self, id: usize, name: &str, args: &[Expr], ty: Type) -> Val {
         match name {
             "print" => {
                 for (i, a) in args.iter().enumerate() {
@@ -649,8 +665,8 @@ impl<'a> Gen<'a> {
                     .collect();
                 // Chamada a si mesma dentro de uma função recursiva: vai para a outra cópia.
                 let target = match &self.self_call {
-                    Some((me, other)) if me == name => other.clone(),
-                    _ => fn_symbol(name),
+                    Some((me, other)) if *me == self.checked.call_targets[&id] => other.clone(),
+                    _ => fn_symbol(&self.checked.call_targets[&id]),
                 };
                 if ty == Type::Unit {
                     self.emit(&format!("call void {}({})", target, arglist.join(", ")));

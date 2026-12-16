@@ -121,11 +121,12 @@ impl Parser {
         if !self.check(&Tok::RParen) {
             loop {
                 let pname = self.ident("o nome do parâmetro")?;
-                self.expect(
-                    &Tok::Colon,
-                    "':' e um tipo depois do nome do parâmetro (ex.: x: int)",
-                )?;
-                let ty = self.type_name()?;
+                // `x: int` declara o tipo; só `x` deixa o tipo para cada chamada decidir.
+                let ty = if self.eat(&Tok::Colon) {
+                    Some(self.type_name()?)
+                } else {
+                    None
+                };
                 params.push((pname, ty));
                 if !self.eat(&Tok::Comma) {
                     break;
