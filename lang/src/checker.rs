@@ -292,6 +292,8 @@ impl<'a> Checker<'a> {
                 match (op, t) {
                     (UnOp::Neg, Type::I64) | (UnOp::Neg, Type::F64) => t,
                     (UnOp::Not, Type::Bool) => Type::Bool,
+                    (UnOp::BitNot, Type::I64) => Type::I64,
+                    (UnOp::BitNot, _) => return Err(err(format!("'~' só funciona com int, mas recebeu {}", t))),
                     (UnOp::Neg, _) => return Err(err(format!("não dá para inverter o sinal de um valor do tipo {}", t))),
                     (UnOp::Not, _) => return Err(err(format!("'not' precisa de bool, mas recebeu {}", t))),
                 }
@@ -307,11 +309,25 @@ impl<'a> Checker<'a> {
                         }
                         Type::Bool
                     }
-                    Add | Sub | Mul | Div | Rem => {
+                    // os dois lados com o mesmo tipo numérico; o resultado tem esse tipo
+                    Add | Sub | Mul | Div | Rem | Pow | FloorDiv => {
                         if lt != rt || !matches!(lt, Type::I64 | Type::F64) {
                             return Err(err(mismatch(lt, rt, "conta")));
                         }
                         lt
+                    }
+                    // /// aceita int e float misturados e sempre dá float
+                    FloatDiv => {
+                        if !matches!(lt, Type::I64 | Type::F64) || !matches!(rt, Type::I64 | Type::F64) {
+                            return Err(err(format!("'///' precisa de números dos dois lados, mas recebeu {} e {}", lt, rt)));
+                        }
+                        Type::F64
+                    }
+                    BitAnd | BitOr | BitXor | Shl | Shr => {
+                        if lt != Type::I64 || rt != Type::I64 {
+                            return Err(err(format!("operações bit a bit só funcionam com int, mas receberam {} e {}", lt, rt)));
+                        }
+                        Type::I64
                     }
                     Lt | Le | Gt | Ge => {
                         if lt != rt || !matches!(lt, Type::I64 | Type::F64) {

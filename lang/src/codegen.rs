@@ -40,6 +40,7 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
         let _ = writeln!(ir, "@.str.{} = private unnamed_addr constant [{} x i8] c\"{}\"", i, len, lit);
     }
     ir.push_str(RUNTIME_DECLS);
+    ir.push_str(HELPERS);
     ir.push('\n');
     ir.push_str(&body);
     ir
@@ -52,7 +53,61 @@ declare void @nyx_print_bool(i1)
 declare void @nyx_print_str(ptr)
 declare void @nyx_print_sep()
 declare void @nyx_print_end()
+declare double @llvm.pow.f64(double, double)
+declare double @llvm.floor.f64(double)
 ";
+
+/// Funções auxiliares dos operadores que não viram uma instrução só.
+/// São `internal`: o LLVM cola o corpo delas onde forem usadas e apaga as que
+/// não forem usadas.
+const HELPERS: &str = r#"
+; b ** e com inteiros: potência por quadrados (13 = 1101 em binário,
+; então 3 ** 13 = 3^1 * 3^4 * 3^8). Expoente negativo: 1 e -1 dão 1 ou -1,
+; o resto dá 0 (o valor de verdade fica entre 0 e 1).
+define internal i64 @nyx_pow_i64(i64 %b, i64 %e) {
+entry:
+  %negativo = icmp slt i64 %e, 0
+  br i1 %negativo, label %exp_negativo, label %laco
+exp_negativo:
+  %eh_um = icmp eq i64 %b, 1
+  %eh_menos_um = icmp eq i64 %b, -1
+  %impar = trunc i64 %e to i1
+  %menos_um_resultado = select i1 %impar, i64 -1, i64 1
+  %r1 = select i1 %eh_menos_um, i64 %menos_um_resultado, i64 0
+  %r2 = select i1 %eh_um, i64 1, i64 %r1
+  ret i64 %r2
+laco:
+  %res = phi i64 [ 1, %entry ], [ %res2, %passo ]
+  %base = phi i64 [ %b, %entry ], [ %base2, %passo ]
+  %exp = phi i64 [ %e, %entry ], [ %exp2, %passo ]
+  %acabou = icmp eq i64 %exp, 0
+  br i1 %acabou, label %fim, label %passo
+passo:
+  %bit = trunc i64 %exp to i1
+  %vezes = mul i64 %res, %base
+  %res2 = select i1 %bit, i64 %vezes, i64 %res
+  %base2 = mul i64 %base, %base
+  %exp2 = lshr i64 %exp, 1
+  br label %laco
+fim:
+  ret i64 %res
+}
+
+; a // b com inteiros: divide arredondando para baixo. O sdiv corta as casas
+; (-7 / 2 = -3); se sobrou resto e os sinais são diferentes, tira 1 (-4).
+define internal i64 @nyx_floordiv_i64(i64 %a, i64 %b) {
+entry:
+  %q = sdiv i64 %a, %b
+  %r = srem i64 %a, %b
+  %tem_resto = icmp ne i64 %r, 0
+  %sinais = xor i64 %r, %b
+  %sinais_diferentes = icmp slt i64 %sinais, 0
+  %ajusta = and i1 %tem_resto, %sinais_diferentes
+  %menos_um = sext i1 %ajusta to i64
+  %res = add i64 %q, %menos_um
+  ret i64 %res
+}
+"#;
 
 fn llty(t: Type) -> &'static str {
     match t {
@@ -362,6 +417,8 @@ impl<'a> Gen<'a> {
                     (UnOp::Neg, Type::F64) => self.emit(&format!("{} = fneg double {}", t, v.op)),
                     (UnOp::Neg, _) => self.emit(&format!("{} = sub i64 0, {}", t, v.op)),
                     (UnOp::Not, _) => self.emit(&format!("{} = xor i1 {}, true", t, v.op)),
+                    // ~x: inverter todos os bits é o mesmo que xor com -1 (todos os bits em 1)
+                    (UnOp::BitNot, _) => self.emit(&format!("{} = xor i64 {}, -1", t, v.op)),
                 }
                 Val { op: t, ty }
             }
@@ -377,8 +434,45 @@ impl<'a> Gen<'a> {
         }
         let a = self.expr(l);
         let b = self.expr(r);
-        let t = self.new_tmp();
         let float = a.ty == Type::F64;
+
+        // Operadores novos, tratados antes do match de baixo (que termina em
+        // casos genéricos de comparação).
+        let inst = match (op, float) {
+            (Pow, false) => Some(format!("call i64 @nyx_pow_i64(i64 {}, i64 {})", a.op, b.op)),
+            (Pow, true) => Some(format!("call double @llvm.pow.f64(double {}, double {})", a.op, b.op)),
+            (FloorDiv, false) => Some(format!("call i64 @nyx_floordiv_i64(i64 {}, i64 {})", a.op, b.op)),
+            (FloorDiv, true) => {
+                let q = self.new_tmp();
+                self.emit(&format!("{} = fdiv double {}, {}", q, a.op, b.op));
+                Some(format!("call double @llvm.floor.f64(double {})", q))
+            }
+            (FloatDiv, _) => {
+                // converte para float o lado que for int, depois divide
+                let x = self.to_float(a.clone());
+                let y = self.to_float(b.clone());
+                Some(format!("fdiv double {}, {}", x, y))
+            }
+            (BitAnd, _) => Some(format!("and i64 {}, {}", a.op, b.op)),
+            (BitOr, _) => Some(format!("or i64 {}, {}", a.op, b.op)),
+            (BitXor, _) => Some(format!("xor i64 {}, {}", a.op, b.op)),
+            (Shl, _) | (Shr, _) => {
+                // Deslocar 64 bits ou mais não tem resultado definido no LLVM.
+                // Usamos só os 6 bits de baixo da quantidade (0 a 63), como Java e Go fazem.
+                let n = self.new_tmp();
+                self.emit(&format!("{} = and i64 {}, 63", n, b.op));
+                let inst = if op == Shl { "shl" } else { "ashr" };
+                Some(format!("{} i64 {}, {}", inst, a.op, n))
+            }
+            _ => None,
+        };
+        if let Some(inst) = inst {
+            let t = self.new_tmp();
+            self.emit(&format!("{} = {}", t, inst));
+            return Val { op: t, ty };
+        }
+
+        let t = self.new_tmp();
         let lt = llty(a.ty);
         let inst = match (op, float) {
             (Add, false) => format!("add i64 {}, {}", a.op, b.op),
@@ -418,6 +512,16 @@ impl<'a> Gen<'a> {
         };
         self.emit(&format!("{} = {}", t, inst));
         Val { op: t, ty }
+    }
+
+    /// Devolve o valor como float: se for int, converte com `sitofp`.
+    fn to_float(&mut self, v: Val) -> String {
+        if v.ty == Type::F64 {
+            return v.op;
+        }
+        let t = self.new_tmp();
+        self.emit(&format!("{} = sitofp i64 {} to double", t, v.op));
+        t
     }
 
     /// `a and b` só avalia b se a for verdadeiro; `a or b` só se a for falso.

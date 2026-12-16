@@ -1,0 +1,34 @@
+# Divisão: / corta as casas (entre int), // arredonda para baixo, /// sempre dá float
+print(7 / 2, -7 / 2, 7 // 2, -7 // 2, 7 % 2, -7 % 2)
+print(7 /// 2, -7 /// 2, 1 /// 4, 7.0 / 2.0, 7.5 // 2.0, -7.5 // 2.0)
+print(2.5 /// 2, 3 /// 1.5)
+
+# Potência
+print(2 ** 10, 3 ** 13, 2 ** 3 ** 2, -2 ** 2, (-2) ** 3, 2 ** 0)
+print(2 ** -1, 1 ** -5, (-1) ** -3, (-1) ** -4, 2.0 ** 0.5, 9.0 ** 0.5)
+
+# Bit a bit (o deslocamento usa só 0 a 63: 1 << 64 é 1 << 0)
+print(12 & 10, 12 | 10, 12 ^ 10, ~5, 1 << 10, -16 >> 2, 1 << 64)
+
+# Precedência
+print(1 + 2 * 3, 1 | 2 ^ 3 & 4, 1 << 2 + 1, 2 * 3 ** 2)
+
+# Atribuição composta
+x = 10
+x += 5
+x -= 3
+x *= 2
+x //= 5
+x **= 3
+x %= 7
+x <<= 4
+x |= 3
+x &= 61
+x ^= 1
+x >>= 1
+print(x)
+y = 7
+y /= 2
+z = 1.0
+z ///= 4
+print(y, z)

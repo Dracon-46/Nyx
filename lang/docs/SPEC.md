@@ -71,14 +71,37 @@ Dentro de chaves, comandos podem ser separados por quebra de linha ou `;`.
 
 ## Operadores
 
-| Categoria   | Operadores                       |
-|-------------|----------------------------------|
-| Aritméticos | `+  -  *  /  %`                  |
-| Comparação  | `==  !=  <  <=  >  >=`           |
-| Lógicos     | `and  or  not`                   |
+| Categoria   | Operadores                                              |
+|-------------|---------------------------------------------------------|
+| Aritméticos | `+  -  *  /  //  ///  %  **`                            |
+| Bit a bit   | `&  \|  ^  ~  <<  >>` (só `int`)                        |
+| Comparação  | `==  !=  <  <=  >  >=`                                  |
+| Lógicos     | `and  or  not`                                          |
+| Atribuição  | `=  +=  -=  *=  /=  //=  ///=  %=  **=  &=  \|=  ^=  <<=  >>=` |
 
-`/` entre inteiros é divisão inteira. `and` e `or` só avaliam o lado direito
-quando necessário.
+### As três divisões
+
+| Operador | O que faz                                   | Exemplos                              |
+|----------|---------------------------------------------|---------------------------------------|
+| `/`      | entre `int`, corta as casas; entre `float`, divide normal | `7 / 2` = 3, `-7 / 2` = -3, `7.0 / 2.0` = 3.5 |
+| `//`     | arredonda para baixo                        | `7 // 2` = 3, `-7 // 2` = -4, `-7.5 // 2.0` = -4.0 |
+| `///`    | sempre dá `float`; aceita `int` e `float` misturados | `7 /// 2` = 3.5, `1 /// 4` = 0.25 |
+
+`%` é o resto que acompanha o `/`: `-7 % 2` = -1.
+
+### Outras regras
+
+- `**` agrupa da direita para a esquerda (`2 ** 3 ** 2` = 512) e vem antes do
+  sinal (`-2 ** 2` = -4). Entre `int`, expoente negativo dá 0, a não ser com
+  base 1 ou -1.
+- `<<` e `>>` usam só os 6 bits de baixo da quantidade (0 a 63): `1 << 64` = 1.
+  `>>` mantém o sinal: `-16 >> 2` = -4.
+- `x += 1` é o mesmo que `x = x + 1`, e vale igual para os outros compostos.
+- `and` e `or` só avaliam o lado direito quando necessário.
+
+Precedência, da mais fraca para a mais forte:
+`or`, `and`, `not`, comparações, `|`, `^`, `&`, `<< >>`, `+ -`,
+`* / // /// %`, `-x ~x`, `**`.
 
 ## Controle de fluxo
 

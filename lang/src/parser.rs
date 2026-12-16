@@ -1,7 +1,8 @@
 //! Parser: monta a árvore do programa (AST) a partir dos tokens.
 //!
 //! Precedência, da mais fraca para a mais forte:
-//!   or < and < not < comparação < + - < * / % < - unário < chamada/primário
+//!   or < and < not < comparação < | < ^ < & < << >> < + - < * / // /// %
+//!   < - ~ (unários) < ** < chamada/primário
 
 use crate::ast::*;
 use crate::error::CompileError;
@@ -230,6 +231,15 @@ impl Parser {
                 let value = self.expr()?;
                 StmtKind::Assign { name, ty, value }
             }
+            // x += 1  vira  x = x + 1  (o mesmo para -=, *=, **=, ///= ...)
+            Tok::Ident(name) if compound_op(self.peek_at(1)).is_some() => {
+                let name_tok = self.advance();
+                let op = compound_op(&self.advance().tok).unwrap();
+                let right = self.expr()?;
+                let left = self.mk(ExprKind::Var(name.clone()), name_tok.line, name_tok.col);
+                let value = self.mk(ExprKind::Binary(op, Box::new(left), Box::new(right)), line, col);
+                StmtKind::Assign { name, ty: None, value }
+            }
             _ => StmtKind::Expr(self.expr()?),
         };
         self.end_of_stmt()?;
@@ -308,8 +318,45 @@ impl Parser {
         self.cmp_expr()
     }
 
+    /// Um nível de operadores que se agrupam da esquerda para a direita:
+    /// a - b - c é (a - b) - c. `next` é o nível de baixo (mais forte), e
+    /// `op_of` diz se o token atual é um operador deste nível.
+    fn left_assoc(
+        &mut self,
+        next: fn(&mut Self) -> PResult<Expr>,
+        op_of: fn(&Tok) -> Option<BinOp>,
+    ) -> PResult<Expr> {
+        let mut left = next(self)?;
+        while let Some(op) = op_of(self.peek()) {
+            let t = self.advance();
+            let right = next(self)?;
+            left = self.mk(ExprKind::Binary(op, Box::new(left), Box::new(right)), t.line, t.col);
+        }
+        Ok(left)
+    }
+
+    fn bitor_expr(&mut self) -> PResult<Expr> {
+        self.left_assoc(Self::bitxor_expr, |t| (t == &Tok::Pipe).then_some(BinOp::BitOr))
+    }
+
+    fn bitxor_expr(&mut self) -> PResult<Expr> {
+        self.left_assoc(Self::bitand_expr, |t| (t == &Tok::Caret).then_some(BinOp::BitXor))
+    }
+
+    fn bitand_expr(&mut self) -> PResult<Expr> {
+        self.left_assoc(Self::shift_expr, |t| (t == &Tok::Amp).then_some(BinOp::BitAnd))
+    }
+
+    fn shift_expr(&mut self) -> PResult<Expr> {
+        self.left_assoc(Self::add_expr, |t| match t {
+            Tok::Shl => Some(BinOp::Shl),
+            Tok::Shr => Some(BinOp::Shr),
+            _ => None,
+        })
+    }
+
     fn cmp_expr(&mut self) -> PResult<Expr> {
-        let left = self.add_expr()?;
+        let left = self.bitor_expr()?;
         let op = match self.peek() {
             Tok::EqEq => BinOp::Eq,
             Tok::NotEq => BinOp::Ne,
@@ -320,7 +367,7 @@ impl Parser {
             _ => return Ok(left),
         };
         let t = self.advance();
-        let right = self.add_expr()?;
+        let right = self.bitor_expr()?;
         if matches!(self.peek(), Tok::EqEq | Tok::NotEq | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge) {
             return Err(self.err_here("comparações encadeadas não são aceitas; use 'and'"));
         }
@@ -347,6 +394,8 @@ impl Parser {
             let op = match self.peek() {
                 Tok::Star => BinOp::Mul,
                 Tok::Slash => BinOp::Div,
+                Tok::SlashSlash => BinOp::FloorDiv,
+                Tok::SlashSlashSlash => BinOp::FloatDiv,
                 Tok::Percent => BinOp::Rem,
                 _ => return Ok(left),
             };
@@ -356,13 +405,28 @@ impl Parser {
         }
     }
 
+    /// -x e ~x. Ficam abaixo do ** para que -2 ** 2 seja -(2 ** 2) = -4, como no Python.
     fn unary_expr(&mut self) -> PResult<Expr> {
-        if self.check(&Tok::Minus) {
+        let op = match self.peek() {
+            Tok::Minus => UnOp::Neg,
+            Tok::Tilde => UnOp::BitNot,
+            _ => return self.pow_expr(),
+        };
+        let t = self.advance();
+        let e = self.unary_expr()?;
+        Ok(self.mk(ExprKind::Unary(op, Box::new(e)), t.line, t.col))
+    }
+
+    /// a ** b. Agrupa da direita para a esquerda: 2 ** 3 ** 2 = 2 ** (3 ** 2).
+    /// O lado direito pode ter sinal: 2 ** -1.
+    fn pow_expr(&mut self) -> PResult<Expr> {
+        let base = self.primary()?;
+        if self.check(&Tok::StarStar) {
             let t = self.advance();
-            let e = self.unary_expr()?;
-            return Ok(self.mk(ExprKind::Unary(UnOp::Neg, Box::new(e)), t.line, t.col));
+            let exp = self.unary_expr()?;
+            return Ok(self.mk(ExprKind::Binary(BinOp::Pow, Box::new(base), Box::new(exp)), t.line, t.col));
         }
-        self.primary()
+        Ok(base)
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -453,6 +517,48 @@ fn symbol_text(t: &Tok) -> &'static str {
         Tok::RParen => ")",
         Tok::LBrace => "{",
         Tok::RBrace => "}",
+        Tok::StarStar => "**",
+        Tok::SlashSlash => "//",
+        Tok::SlashSlashSlash => "///",
+        Tok::Amp => "&",
+        Tok::Pipe => "|",
+        Tok::Caret => "^",
+        Tok::Tilde => "~",
+        Tok::Shl => "<<",
+        Tok::Shr => ">>",
+        Tok::PlusEq => "+=",
+        Tok::MinusEq => "-=",
+        Tok::StarEq => "*=",
+        Tok::SlashEq => "/=",
+        Tok::PercentEq => "%=",
+        Tok::StarStarEq => "**=",
+        Tok::SlashSlashEq => "//=",
+        Tok::SlashSlashSlashEq => "///=",
+        Tok::AmpEq => "&=",
+        Tok::PipeEq => "|=",
+        Tok::CaretEq => "^=",
+        Tok::ShlEq => "<<=",
+        Tok::ShrEq => ">>=",
         _ => "?",
     }
+}
+
+/// Para cada atribuição composta, a conta que ela faz: `+=` faz `+`.
+fn compound_op(t: &Tok) -> Option<BinOp> {
+    Some(match t {
+        Tok::PlusEq => BinOp::Add,
+        Tok::MinusEq => BinOp::Sub,
+        Tok::StarEq => BinOp::Mul,
+        Tok::SlashEq => BinOp::Div,
+        Tok::PercentEq => BinOp::Rem,
+        Tok::StarStarEq => BinOp::Pow,
+        Tok::SlashSlashEq => BinOp::FloorDiv,
+        Tok::SlashSlashSlashEq => BinOp::FloatDiv,
+        Tok::AmpEq => BinOp::BitAnd,
+        Tok::PipeEq => BinOp::BitOr,
+        Tok::CaretEq => BinOp::BitXor,
+        Tok::ShlEq => BinOp::Shl,
+        Tok::ShrEq => BinOp::Shr,
+        _ => return None,
+    })
 }

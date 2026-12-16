@@ -35,6 +35,29 @@ pub enum Tok {
     Star,
     Slash,
     Percent,
+    StarStar,        // **   potência
+    SlashSlash,      // //   divisão arredondada para baixo
+    SlashSlashSlash, // ///  divisão que sempre dá float
+    Amp,             // &    e bit a bit
+    Pipe,            // |    ou bit a bit
+    Caret,           // ^    ou exclusivo bit a bit
+    Tilde,           // ~    inverte os bits
+    Shl,             // <<   desloca bits para a esquerda
+    Shr,             // >>   desloca bits para a direita
+    // atribuição composta: x += 1 é o mesmo que x = x + 1
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
+    StarStarEq,
+    SlashSlashEq,
+    SlashSlashSlashEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
     EqEq,
     NotEq,
     Lt,
@@ -325,46 +348,38 @@ impl<'a> Lexer<'a> {
         self.push(tok, line, col);
     }
 
+    /// Maximal munch: tenta o sinal mais comprido primeiro (4, 3, 2 e 1
+    /// caracteres). Assim `**=` vira um token só, e não `**` seguido de `=`.
     fn symbol(&mut self) -> Result<(), CompileError> {
         let (line, col) = (self.line, self.col);
-        let c = self.bump().unwrap();
-        let next = self.peek();
-        let two = |l: &mut Self, t: Tok| {
-            l.bump();
-            t
-        };
-        let tok = match (c, next) {
-            ('=', Some('=')) => two(self, Tok::EqEq),
-            ('!', Some('=')) => two(self, Tok::NotEq),
-            ('<', Some('=')) => two(self, Tok::Le),
-            ('>', Some('=')) => two(self, Tok::Ge),
-            ('-', Some('>')) => two(self, Tok::Arrow),
-            ('=', _) => Tok::Assign,
-            ('<', _) => Tok::Lt,
-            ('>', _) => Tok::Gt,
-            ('+', _) => Tok::Plus,
-            ('-', _) => Tok::Minus,
-            ('*', _) => Tok::Star,
-            ('/', _) => Tok::Slash,
-            ('%', _) => Tok::Percent,
-            (':', _) => Tok::Colon,
-            (',', _) => Tok::Comma,
-            (';', _) => Tok::Semi,
-            ('(', _) => {
-                self.brackets.push('(');
-                Tok::LParen
+        for len in (1..=4).rev() {
+            if self.pos + len > self.chars.len() {
+                continue;
             }
-            ('{', _) => {
-                self.brackets.push('{');
-                Tok::LBrace
+            let text: String = self.chars[self.pos..self.pos + len].iter().collect();
+            if let Some(tok) = symbol_tok(&text) {
+                for _ in 0..len {
+                    self.bump();
+                }
+                return self.push_symbol(tok, line, col);
             }
-            (')', _) | ('}', _) => {
-                let open = if c == ')' { '(' } else { '{' };
+        }
+        let c = self.peek().unwrap();
+        Err(self.err(line, col, format!("caractere inesperado '{}'", c)))
+    }
+
+    /// Guarda o sinal. Parênteses e chaves também atualizam a pilha `brackets`.
+    fn push_symbol(&mut self, tok: Tok, line: usize, col: usize) -> Result<(), CompileError> {
+        match tok {
+            Tok::LParen => self.brackets.push('('),
+            Tok::LBrace => self.brackets.push('{'),
+            Tok::RParen | Tok::RBrace => {
+                let (open, close) = if tok == Tok::RParen { ('(', ')') } else { ('{', '}') };
                 match self.brackets.pop() {
                     Some(b) if b == open => {}
-                    _ => return Err(self.err(line, col, format!("'{}' inesperado", c))),
+                    _ => return Err(self.err(line, col, format!("'{}' inesperado", close))),
                 }
-                if c == '}' {
+                if tok == Tok::RBrace {
                     // fecha o último comando do bloco antes do '}'
                     if !matches!(
                         self.out.last().map(|t| &t.tok),
@@ -372,14 +387,65 @@ impl<'a> Lexer<'a> {
                     ) {
                         self.push(Tok::Newline, line, col);
                     }
-                    Tok::RBrace
-                } else {
-                    Tok::RParen
                 }
             }
-            _ => return Err(self.err(line, col, format!("caractere inesperado '{}'", c))),
-        };
+            _ => {}
+        }
         self.push(tok, line, col);
         Ok(())
     }
+}
+
+/// Todos os sinais da linguagem. É o mesmo papel do dicionário SINAIS do leitor em Python.
+fn symbol_tok(text: &str) -> Option<Tok> {
+    Some(match text {
+        // contas
+        "+" => Tok::Plus,
+        "-" => Tok::Minus,
+        "*" => Tok::Star,
+        "/" => Tok::Slash,
+        "%" => Tok::Percent,
+        "**" => Tok::StarStar,
+        "//" => Tok::SlashSlash,
+        "///" => Tok::SlashSlashSlash,
+        // comparação
+        "==" => Tok::EqEq,
+        "!=" => Tok::NotEq,
+        "<" => Tok::Lt,
+        "<=" => Tok::Le,
+        ">" => Tok::Gt,
+        ">=" => Tok::Ge,
+        // bit a bit
+        "&" => Tok::Amp,
+        "|" => Tok::Pipe,
+        "^" => Tok::Caret,
+        "~" => Tok::Tilde,
+        "<<" => Tok::Shl,
+        ">>" => Tok::Shr,
+        // atribuição
+        "=" => Tok::Assign,
+        "+=" => Tok::PlusEq,
+        "-=" => Tok::MinusEq,
+        "*=" => Tok::StarEq,
+        "/=" => Tok::SlashEq,
+        "%=" => Tok::PercentEq,
+        "**=" => Tok::StarStarEq,
+        "//=" => Tok::SlashSlashEq,
+        "///=" => Tok::SlashSlashSlashEq,
+        "&=" => Tok::AmpEq,
+        "|=" => Tok::PipeEq,
+        "^=" => Tok::CaretEq,
+        "<<=" => Tok::ShlEq,
+        ">>=" => Tok::ShrEq,
+        // pontuação
+        "->" => Tok::Arrow,
+        ":" => Tok::Colon,
+        "," => Tok::Comma,
+        ";" => Tok::Semi,
+        "(" => Tok::LParen,
+        ")" => Tok::RParen,
+        "{" => Tok::LBrace,
+        "}" => Tok::RBrace,
+        _ => return None,
+    })
 }

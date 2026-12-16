@@ -31,8 +31,16 @@ pub enum BinOp {
     Add,
     Sub,
     Mul,
-    Div,
-    Rem,
+    Div,      // /    int: corta as casas (7 / 2 = 3); float: divide normal
+    Rem,      // %    resto que acompanha o / (-7 % 2 = -1)
+    Pow,      // **
+    FloorDiv, // //   arredonda para baixo (-7 // 2 = -4)
+    FloatDiv, // ///  sempre float (7 /// 2 = 3.5)
+    BitAnd,   // &
+    BitOr,    // |
+    BitXor,   // ^
+    Shl,      // <<
+    Shr,      // >>
     Eq,
     Ne,
     Lt,
@@ -47,6 +55,7 @@ pub enum BinOp {
 pub enum UnOp {
     Neg,
     Not,
+    BitNot, // ~
 }
 
 #[derive(Debug, Clone)]
