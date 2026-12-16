@@ -6,7 +6,7 @@
 Projeto em três etapas, cada uma construída em cima da anterior:
 
 1. **Nyx** (`lang/`): uma linguagem de programação simples de escrever, como
-   Python, mas compilada para código de máquina nativo, rápida como C.
+   Python, mas compilada para código de máquina nativo, mais rápida que o C.
 2. **NyxOS** (`os/`, próxima etapa): um sistema operacional escrito em Nyx,
    rápido, versátil e voltado para IA.
 3. **IA** (`ai/`, etapa final): uma IA escrita em Nyx e feita para rodar no NyxOS.
