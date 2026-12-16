@@ -17,7 +17,7 @@ impl CompileError {
         let text = src.lines().nth(self.line.saturating_sub(1)).unwrap_or("");
         let caret = " ".repeat(self.col.saturating_sub(1)) + "^";
         format!(
-            "{}:{}:{}: error: {}\n  {} | {}\n  {} | {}\n",
+            "{}:{}:{}: erro: {}\n  {} | {}\n  {} | {}\n",
             file,
             self.line,
             self.col,

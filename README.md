@@ -1,4 +1,4 @@
-# NyxOs
+# Nyx
 
 Projeto em três etapas, cada uma construída em cima da anterior:
 

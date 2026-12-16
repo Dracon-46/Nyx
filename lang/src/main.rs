@@ -27,7 +27,7 @@ fn compile_to_ir(path: &str) -> String {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: cannot read '{}': {}", path, e);
+            eprintln!("erro: não consegui ler '{}': {}", path, e);
             exit(1);
         }
     };
@@ -46,11 +46,11 @@ fn compile_to_ir(path: &str) -> String {
 /// Entrega o IR e o runtime ao clang, que otimiza e gera o executável.
 fn link(ir: &str, out: &Path) {
     let dir = std::env::temp_dir().join(format!("nyx-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("cannot create temp dir");
+    std::fs::create_dir_all(&dir).expect("não consegui criar a pasta temporária");
     let ll = dir.join("program.ll");
     let rt = dir.join("nyx_rt.c");
-    std::fs::write(&ll, ir).expect("cannot write IR");
-    std::fs::write(&rt, RUNTIME_C).expect("cannot write runtime");
+    std::fs::write(&ll, ir).expect("não consegui gravar o IR");
+    std::fs::write(&rt, RUNTIME_C).expect("não consegui gravar o runtime");
     let mut cmd = Command::new("clang");
     cmd.args(["-O2", "-Wno-override-module", "-o"]).arg(out).arg(&ll).arg(&rt);
     // No Linux a matemática (isnan, isinf) fica numa biblioteca separada, a libm.
@@ -63,11 +63,11 @@ fn link(ir: &str, out: &Path) {
     match status {
         Ok(s) if s.success() => {}
         Ok(_) => {
-            eprintln!("error: clang failed to build the program (this is a compiler bug)");
+            eprintln!("erro: o clang não conseguiu gerar o programa (isso é um bug do compilador)");
             exit(1);
         }
         Err(e) => {
-            eprintln!("error: could not run clang: {} (is LLVM/clang installed?)", e);
+            eprintln!("erro: não consegui rodar o clang: {} (o LLVM/clang está instalado?)", e);
             exit(1);
         }
     }
@@ -99,7 +99,7 @@ fn main() {
             match status {
                 Ok(s) => exit(s.code().unwrap_or(1)),
                 Err(e) => {
-                    eprintln!("error: could not run program: {}", e);
+                    eprintln!("erro: não consegui rodar o programa: {}", e);
                     exit(1);
                 }
             }

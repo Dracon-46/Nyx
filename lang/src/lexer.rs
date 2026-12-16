@@ -158,7 +158,7 @@ impl<'a> Lexer<'a> {
                 ' ' | '\r' => {
                     self.bump();
                 }
-                '\t' => return Err(self.err(line, col, "tabs are not allowed; use spaces")),
+                '\t' => return Err(self.err(line, col, "tab não é permitido; use espaços")),
                 '#' => {
                     while let Some(c) = self.peek() {
                         if c == '\n' {
@@ -180,7 +180,7 @@ impl<'a> Lexer<'a> {
         }
         let (line, col) = (self.line, self.col);
         if let Some(b) = self.brackets.last() {
-            return Err(self.err(line, col, format!("unclosed '{}'", b)));
+            return Err(self.err(line, col, format!("'{}' aberto e nunca fechado", b)));
         }
         self.push_newline(line, col);
         while self.indents.len() > 1 {
@@ -201,7 +201,7 @@ impl<'a> Lexer<'a> {
                 match c {
                     ' ' => width += 1,
                     '\t' => {
-                        return Err(self.err(self.line, width + 1, "tabs are not allowed; use spaces"))
+                        return Err(self.err(self.line, width + 1, "tab não é permitido; use espaços"))
                     }
                     _ => break,
                 }
@@ -235,7 +235,7 @@ impl<'a> Lexer<'a> {
                     self.push(Tok::Dedent, line, 1);
                 }
                 if width != *self.indents.last().unwrap() {
-                    return Err(self.err(line, width + 1, "indentation does not match any outer block"));
+                    return Err(self.err(line, width + 1, "a indentação não bate com nenhum bloco de fora"));
                 }
             }
             return Ok(());
@@ -261,12 +261,12 @@ impl<'a> Lexer<'a> {
             }
         }
         if is_float {
-            let v: f64 = s.parse().map_err(|_| self.err(line, col, "invalid float literal"))?;
+            let v: f64 = s.parse().map_err(|_| self.err(line, col, "número com ponto inválido"))?;
             self.push(Tok::Float(v), line, col);
         } else {
             let v: i64 = s
                 .parse()
-                .map_err(|_| self.err(line, col, "integer literal too large for i64"))?;
+                .map_err(|_| self.err(line, col, "número inteiro grande demais para int"))?;
             self.push(Tok::Int(v), line, col);
         }
         Ok(())
@@ -278,7 +278,7 @@ impl<'a> Lexer<'a> {
         let mut s = String::new();
         loop {
             match self.bump() {
-                None | Some('\n') => return Err(self.err(line, col, "unterminated string")),
+                None | Some('\n') => return Err(self.err(line, col, "texto sem aspas de fechamento")),
                 Some('"') => break,
                 Some('\\') => match self.bump() {
                     Some('n') => s.push('\n'),
@@ -286,7 +286,7 @@ impl<'a> Lexer<'a> {
                     Some('\\') => s.push('\\'),
                     Some('"') => s.push('"'),
                     Some('0') => s.push('\0'),
-                    _ => return Err(self.err(self.line, self.col, "unknown escape sequence")),
+                    _ => return Err(self.err(self.line, self.col, "barra invertida desconhecida dentro do texto")),
                 },
                 Some(c) => s.push(c),
             }
@@ -362,7 +362,7 @@ impl<'a> Lexer<'a> {
                 let open = if c == ')' { '(' } else { '{' };
                 match self.brackets.pop() {
                     Some(b) if b == open => {}
-                    _ => return Err(self.err(line, col, format!("unexpected '{}'", c))),
+                    _ => return Err(self.err(line, col, format!("'{}' inesperado", c))),
                 }
                 if c == '}' {
                     // fecha o último comando do bloco antes do '}'
@@ -377,7 +377,7 @@ impl<'a> Lexer<'a> {
                     Tok::RParen
                 }
             }
-            _ => return Err(self.err(line, col, format!("unexpected character '{}'", c))),
+            _ => return Err(self.err(line, col, format!("caractere inesperado '{}'", c))),
         };
         self.push(tok, line, col);
         Ok(())

@@ -65,7 +65,7 @@ impl Parser {
         if self.check(t) {
             Ok(self.advance())
         } else {
-            Err(self.err_here(format!("expected {}, found {}", what, describe(self.peek()))))
+            Err(self.err_here(format!("esperava {}, encontrei {}", what, describe(self.peek()))))
         }
     }
 
@@ -91,7 +91,7 @@ impl Parser {
             if self.check(&Tok::Func) {
                 fns.push(self.fn_def()?);
             } else if self.check(&Tok::Indent) {
-                return Err(self.err_here("unexpected indentation"));
+                return Err(self.err_here("indentação inesperada"));
             } else {
                 main.push(self.stmt()?);
             }
@@ -102,13 +102,13 @@ impl Parser {
 
     fn fn_def(&mut self) -> PResult<FnDef> {
         let start = self.advance(); // func
-        let name = self.ident("function name")?;
+        let name = self.ident("o nome da função")?;
         self.expect(&Tok::LParen, "'('")?;
         let mut params = Vec::new();
         if !self.check(&Tok::RParen) {
             loop {
-                let pname = self.ident("parameter name")?;
-                self.expect(&Tok::Colon, "':' and a type after parameter name (e.g. x: int)")?;
+                let pname = self.ident("o nome do parâmetro")?;
+                self.expect(&Tok::Colon, "':' e um tipo depois do nome do parâmetro (ex.: x: int)")?;
                 let ty = self.type_name()?;
                 params.push((pname, ty));
                 if !self.eat(&Tok::Comma) {
@@ -128,19 +128,19 @@ impl Parser {
                 self.advance();
                 Ok(s)
             }
-            other => Err(self.err_here(format!("expected {}, found {}", what, describe(&other)))),
+            other => Err(self.err_here(format!("esperava {}, encontrei {}", what, describe(&other)))),
         }
     }
 
     fn type_name(&mut self) -> PResult<Type> {
         let (l, c) = self.here();
-        let name = self.ident("a type")?;
+        let name = self.ident("um tipo")?;
         match name.as_str() {
             "int" => Ok(Type::I64),
             "float" => Ok(Type::F64),
             "bool" => Ok(Type::Bool),
             "str" => Ok(Type::Str),
-            _ => Err(CompileError::new(l, c, format!("unknown type '{}'", name))),
+            _ => Err(CompileError::new(l, c, format!("tipo desconhecido '{}'", name))),
         }
     }
 
@@ -149,25 +149,25 @@ impl Parser {
     /// Um bloco começa com ':' (indentação) ou '{' (chaves).
     fn block(&mut self) -> PResult<Vec<Stmt>> {
         if self.eat(&Tok::Colon) {
-            self.expect(&Tok::Newline, "a new line after ':'")?;
-            self.expect(&Tok::Indent, "an indented block")?;
+            self.expect(&Tok::Newline, "uma quebra de linha depois de ':'")?;
+            self.expect(&Tok::Indent, "um bloco indentado")?;
             let mut body = Vec::new();
             self.skip_separators();
             while !self.check(&Tok::Dedent) && !self.check(&Tok::Eof) {
                 body.push(self.stmt()?);
                 self.skip_separators();
             }
-            self.expect(&Tok::Dedent, "end of block")?;
+            self.expect(&Tok::Dedent, "o fim do bloco")?;
             Ok(body)
         } else if self.eat(&Tok::LBrace) {
             let mut body = Vec::new();
             self.skip_separators();
             while !self.check(&Tok::RBrace) {
                 if self.check(&Tok::Eof) {
-                    return Err(self.err_here("expected '}'"));
+                    return Err(self.err_here("esperava '}'"));
                 }
                 if self.check(&Tok::Func) {
-                    return Err(self.err_here("functions must be defined at the top level"));
+                    return Err(self.err_here("funções só podem ser definidas no nível de fora, não dentro de blocos"));
                 }
                 body.push(self.stmt()?);
                 self.skip_separators();
@@ -175,7 +175,7 @@ impl Parser {
             self.advance(); // }
             Ok(body)
         } else {
-            Err(self.err_here(format!("expected ':' or '{{' to start a block, found {}", describe(self.peek()))))
+            Err(self.err_here(format!("esperava ':' ou '{{' para abrir um bloco, encontrei {}", describe(self.peek()))))
         }
     }
 
@@ -199,7 +199,7 @@ impl Parser {
     fn stmt(&mut self) -> PResult<Stmt> {
         let (line, col) = self.here();
         let kind = match self.peek().clone() {
-            Tok::Func => return Err(self.err_here("functions must be defined at the top level")),
+            Tok::Func => return Err(self.err_here("funções só podem ser definidas no nível de fora, não dentro de blocos")),
             Tok::Return => {
                 self.advance();
                 if matches!(self.peek(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Dedent | Tok::Eof) {
@@ -243,7 +243,7 @@ impl Parser {
                 Ok(())
             }
             Tok::RBrace | Tok::Dedent | Tok::Eof => Ok(()),
-            other => Err(self.err_here(format!("expected end of line, found {}", describe(other)))),
+            other => Err(self.err_here(format!("esperava o fim da linha, encontrei {}", describe(other)))),
         }
     }
 
@@ -322,7 +322,7 @@ impl Parser {
         let t = self.advance();
         let right = self.add_expr()?;
         if matches!(self.peek(), Tok::EqEq | Tok::NotEq | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge) {
-            return Err(self.err_here("chained comparisons are not supported; use 'and'"));
+            return Err(self.err_here("comparações encadeadas não são aceitas; use 'and'"));
         }
         Ok(self.mk(ExprKind::Binary(op, Box::new(left), Box::new(right)), t.line, t.col))
     }
@@ -397,7 +397,7 @@ impl Parser {
                 }
             }
             other => {
-                return Err(CompileError::new(line, col, format!("expected an expression, found {}", describe(&other))))
+                return Err(CompileError::new(line, col, format!("esperava uma expressão, encontrei {}", describe(&other))))
             }
         };
         Ok(self.mk(kind, line, col))
@@ -406,14 +406,14 @@ impl Parser {
 
 fn describe(t: &Tok) -> String {
     match t {
-        Tok::Int(v) => format!("number {}", v),
-        Tok::Float(v) => format!("number {}", v),
-        Tok::Str(_) => "a string".into(),
+        Tok::Int(v) => format!("o número {}", v),
+        Tok::Float(v) => format!("o número {}", v),
+        Tok::Str(_) => "um texto".into(),
         Tok::Ident(s) => format!("'{}'", s),
-        Tok::Newline => "end of line".into(),
-        Tok::Indent => "indentation".into(),
-        Tok::Dedent => "end of block".into(),
-        Tok::Eof => "end of file".into(),
+        Tok::Newline => "o fim da linha".into(),
+        Tok::Indent => "uma indentação".into(),
+        Tok::Dedent => "o fim do bloco".into(),
+        Tok::Eof => "o fim do arquivo".into(),
         other => format!("'{}'", symbol_text(other)),
     }
 }
