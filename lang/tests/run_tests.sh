@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 NYX=./target/release/nyx
 pass=0; fail=0
 for f in tests/ok/*.nyx; do
-    got=$($NYX run "$f" 2>&1)
+    # No Windows a saída usa \r\n no fim das linhas; o tr apaga o \r para comparar com o .out.
+    got=$($NYX run "$f" 2>&1 | tr -d '\r')
     if [ "$got" == "$(cat "${f%.nyx}.out")" ]; then pass=$((pass+1)); else
         fail=$((fail+1)); echo "FALHOU: $f"; echo "$got"; fi
 done

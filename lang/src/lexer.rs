@@ -16,7 +16,7 @@ pub enum Tok {
     Str(String),
     Ident(String),
     // palavras-chave
-    Fn,
+    Func,
     Return,
     If,
     Elif,
@@ -307,7 +307,7 @@ impl<'a> Lexer<'a> {
             }
         }
         let tok = match s.as_str() {
-            "fn" => Tok::Fn,
+            "func" => Tok::Func,
             "return" => Tok::Return,
             "if" => Tok::If,
             "elif" => Tok::Elif,

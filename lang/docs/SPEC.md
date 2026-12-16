@@ -20,14 +20,14 @@ linguagem funcionar de ponta a ponta. Ela vai crescer junto com o NyxOS.
 
 ## Tipos
 
-| Tipo   | Apelido | O que guarda                      | Exemplo          |
-|--------|---------|-----------------------------------|------------------|
-| `i64`  | `int`   | inteiro de 64 bits com sinal      | `42`, `-7`       |
-| `f64`  | `float` | número com casas decimais (64 bits) | `3.14`, `1.0`  |
-| `bool` |         | verdadeiro ou falso               | `true`, `false`  |
-| `str`  |         | texto (na v0, só literais)        | `"olá"`          |
+| Tipo    | O que guarda                        | Exemplo          |
+|---------|-------------------------------------|------------------|
+| `int`   | inteiro de 64 bits com sinal        | `42`, `-7`       |
+| `float` | número com casas decimais (64 bits) | `3.14`, `1.0`    |
+| `bool`  | verdadeiro ou falso                 | `true`, `false`  |
+| `str`   | texto (na v0, só literais)          | `"olá"`          |
 
-Não existe conversão automática entre `i64` e `f64`. Para converter:
+Não existe conversão automática entre `int` e `float`. Para converter:
 `float(x)` e `int(y)` (este último corta as casas decimais).
 
 ## Variáveis
@@ -35,8 +35,8 @@ Não existe conversão automática entre `i64` e `f64`. Para converter:
 Duas formas, à escolha de quem escreve:
 
 ```nyx
-idade = 30            # tipo deduzido: i64
-altura: f64 = 1.75    # tipo definido por você
+idade = 30            # tipo deduzido: int
+altura: float = 1.75    # tipo definido por você
 ```
 
 - A primeira atribuição cria a variável. As seguintes só podem guardar valores
@@ -64,7 +64,7 @@ if x > 0 {
 }
 ```
 
-Regra: depois de `if`, `elif`, `else`, `while` e `fn`, se vier `:` o bloco é
+Regra: depois de `if`, `elif`, `else`, `while` e `func`, se vier `:` o bloco é
 definido pela indentação; se vier `{`, o bloco vai até o `}` correspondente.
 Dentro de um bloco com chaves, os blocos internos também usam chaves.
 Dentro de chaves, comandos podem ser separados por quebra de linha ou `;`.
@@ -102,19 +102,19 @@ while i < 10:
 ## Funções
 
 ```nyx
-fn soma(a: i64, b: i64) -> i64:
+func soma(a: int, b: int) -> int:
     return a + b
 
-fn dobro(x: f64):          # tipo de retorno deduzido: f64
+func dobro(x: float):          # tipo de retorno deduzido: float
     return x * 2.0
 
-fn saudar():               # sem retorno
+func saudar():               # sem retorno
     print("oi")
 ```
 
 - Os parâmetros sempre têm tipo declarado.
 - O tipo de retorno é opcional: se omitido, é deduzido dos `return`.
-- Funções recursivas precisam declarar o tipo de retorno (`-> i64`).
+- Funções recursivas precisam declarar o tipo de retorno (`-> int`).
 - Funções são definidas no nível de cima do arquivo.
 
 ## Programa
@@ -128,8 +128,8 @@ principal.
 | Função       | O que faz                                              |
 |--------------|--------------------------------------------------------|
 | `print(...)` | mostra os valores separados por espaço e pula linha    |
-| `int(x)`     | converte `f64` em `i64`                                |
-| `float(x)`   | converte `i64` em `f64`                                |
+| `int(x)`     | converte `float` em `int`                                |
+| `float(x)`   | converte `int` em `float`                                |
 
 ## Fora da v0 (próximas versões)
 

@@ -1,4 +1,4 @@
-fn efeito(v: bool) -> bool:
+func efeito(v: bool) -> bool:
     print("avaliou", v)
     return v
 

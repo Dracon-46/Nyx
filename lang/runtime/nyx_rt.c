@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <math.h>
 #include <string.h>
+#include <stdlib.h>
 
 void nyx_print_i64(int64_t v) { printf("%lld", (long long)v); }
 
@@ -17,8 +18,7 @@ void nyx_print_f64(double v) {
     char buf[64];
     for (int prec = 1; prec <= 17; prec++) {
         snprintf(buf, sizeof buf, "%.*g", prec, v);
-        double back;
-        sscanf(buf, "%lf", &back);
+        double back = strtod(buf, NULL);
         if (back == v) break;
     }
     fputs(buf, stdout);

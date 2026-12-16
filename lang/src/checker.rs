@@ -124,7 +124,7 @@ impl<'a> Checker<'a> {
                     None => Err(CompileError::new(
                         f.line,
                         f.col,
-                        format!("function '{}' is recursive; declare its return type (e.g. -> i64)", f.name),
+                        format!("function '{}' is recursive; declare its return type (e.g. -> int)", f.name),
                     )),
                 }
             }

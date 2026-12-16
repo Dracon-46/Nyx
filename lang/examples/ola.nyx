@@ -4,16 +4,16 @@ print("Olá, Nyx!")
 
 # tipos deduzidos e declarados
 idade = 30
-altura: f64 = 1.75
+altura: float = 1.75
 ativo = true
 print("idade:", idade, "altura:", altura, "ativo:", ativo)
 
 # função com estilo de indentação (retorno deduzido)
-fn media(a: f64, b: f64):
+func media(a: float, b: float):
     return (a + b) / 2.0
 
 # função com estilo de chaves (retorno declarado, recursiva)
-fn fatorial(n: i64) -> i64 {
+func fatorial(n: int) -> int {
     if n <= 1 {
         return 1
     }

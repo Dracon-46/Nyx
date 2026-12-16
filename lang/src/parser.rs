@@ -88,7 +88,7 @@ impl Parser {
         let mut main = Vec::new();
         self.skip_separators();
         while !self.check(&Tok::Eof) {
-            if self.check(&Tok::Fn) {
+            if self.check(&Tok::Func) {
                 fns.push(self.fn_def()?);
             } else if self.check(&Tok::Indent) {
                 return Err(self.err_here("unexpected indentation"));
@@ -101,14 +101,14 @@ impl Parser {
     }
 
     fn fn_def(&mut self) -> PResult<FnDef> {
-        let start = self.advance(); // fn
+        let start = self.advance(); // func
         let name = self.ident("function name")?;
         self.expect(&Tok::LParen, "'('")?;
         let mut params = Vec::new();
         if !self.check(&Tok::RParen) {
             loop {
                 let pname = self.ident("parameter name")?;
-                self.expect(&Tok::Colon, "':' and a type after parameter name (e.g. x: i64)")?;
+                self.expect(&Tok::Colon, "':' and a type after parameter name (e.g. x: int)")?;
                 let ty = self.type_name()?;
                 params.push((pname, ty));
                 if !self.eat(&Tok::Comma) {
@@ -136,8 +136,8 @@ impl Parser {
         let (l, c) = self.here();
         let name = self.ident("a type")?;
         match name.as_str() {
-            "i64" | "int" => Ok(Type::I64),
-            "f64" | "float" => Ok(Type::F64),
+            "int" => Ok(Type::I64),
+            "float" => Ok(Type::F64),
             "bool" => Ok(Type::Bool),
             "str" => Ok(Type::Str),
             _ => Err(CompileError::new(l, c, format!("unknown type '{}'", name))),
@@ -166,7 +166,7 @@ impl Parser {
                 if self.check(&Tok::Eof) {
                     return Err(self.err_here("expected '}'"));
                 }
-                if self.check(&Tok::Fn) {
+                if self.check(&Tok::Func) {
                     return Err(self.err_here("functions must be defined at the top level"));
                 }
                 body.push(self.stmt()?);
@@ -199,7 +199,7 @@ impl Parser {
     fn stmt(&mut self) -> PResult<Stmt> {
         let (line, col) = self.here();
         let kind = match self.peek().clone() {
-            Tok::Fn => return Err(self.err_here("functions must be defined at the top level")),
+            Tok::Func => return Err(self.err_here("functions must be defined at the top level")),
             Tok::Return => {
                 self.advance();
                 if matches!(self.peek(), Tok::Newline | Tok::Semi | Tok::RBrace | Tok::Dedent | Tok::Eof) {
@@ -420,7 +420,7 @@ fn describe(t: &Tok) -> String {
 
 fn symbol_text(t: &Tok) -> &'static str {
     match t {
-        Tok::Fn => "fn",
+        Tok::Func => "func",
         Tok::Return => "return",
         Tok::If => "if",
         Tok::Elif => "elif",

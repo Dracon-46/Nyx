@@ -51,13 +51,14 @@ fn link(ir: &str, out: &Path) {
     let rt = dir.join("nyx_rt.c");
     std::fs::write(&ll, ir).expect("cannot write IR");
     std::fs::write(&rt, RUNTIME_C).expect("cannot write runtime");
-    let status = Command::new("clang")
-        .args(["-O2", "-Wno-override-module", "-o"])
-        .arg(out)
-        .arg(&ll)
-        .arg(&rt)
-        .arg("-lm")
-        .status();
+    let mut cmd = Command::new("clang");
+    cmd.args(["-O2", "-Wno-override-module", "-o"]).arg(out).arg(&ll).arg(&rt);
+    // No Linux a matemática (isnan, isinf) fica numa biblioteca separada, a libm.
+    // No Windows ela já faz parte da biblioteca C padrão, e "-lm" não existe.
+    if !cfg!(windows) {
+        cmd.arg("-lm");
+    }
+    let status = cmd.status();
     let _ = std::fs::remove_dir_all(&dir);
     match status {
         Ok(s) if s.success() => {}

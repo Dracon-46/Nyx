@@ -17,19 +17,19 @@ código .nyx → leitor → parser → verificador de tipos → LLVM IR → clan
 ```
 
 ```nyx
-fn fatorial(n: i64) -> i64:
+func fatorial(n: int) -> int:
     if n <= 1:
         return 1
     return n * fatorial(n - 1)
 
 idade = 30            # tipo deduzido
-altura: f64 = 1.75    # tipo declarado
+altura: float = 1.75    # tipo declarado
 print("10! =", fatorial(10), "altura:", altura)
 ```
 
 - Blocos por **indentação** (como Python) **ou por chaves** (como C), à escolha.
-- Tipos **deduzidos** (`x = 3`) ou **declarados** (`x: i64 = 3`).
-- Tipos: `i64`, `f64`, `bool`, `str`. Funções, `if/elif/else`, `while`,
+- Tipos **deduzidos** (`x = 3`) ou **declarados** (`x: int = 3`).
+- Tipos: `int`, `float`, `bool`, `str`. Funções, `if/elif/else`, `while`,
   `break/continue`, `and/or/not` com curto-circuito.
 - Erros de compilação apontam linha e coluna.
 

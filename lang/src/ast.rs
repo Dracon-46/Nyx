@@ -16,8 +16,8 @@ pub enum Type {
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let s = match self {
-            Type::I64 => "i64",
-            Type::F64 => "f64",
+            Type::I64 => "int",
+            Type::F64 => "float",
             Type::Bool => "bool",
             Type::Str => "str",
             Type::Unit => "()",
