@@ -2,7 +2,7 @@
 //!
 //! Precedência, da mais fraca para a mais forte:
 //!   or < and < not < comparação < | < ^ < & < << >> < + - < * / // /// %
-//!   < - ~ (unários) < ** < chamada/primário
+//!   < - ~ (unários) < ** < [ ] (índice e pedaço) < chamada/primário
 
 use crate::ast::*;
 use crate::error::CompileError;
@@ -529,7 +529,7 @@ impl Parser {
     /// a ** b. Agrupa da direita para a esquerda: 2 ** 3 ** 2 = 2 ** (3 ** 2).
     /// O lado direito pode ter sinal: 2 ** -1.
     fn pow_expr(&mut self) -> PResult<Expr> {
-        let base = self.primary()?;
+        let base = self.postfix_expr()?;
         if self.check(&Tok::StarStar) {
             let t = self.advance();
             let exp = self.unary_expr()?;
@@ -540,6 +540,37 @@ impl Parser {
             ));
         }
         Ok(base)
+    }
+
+    /// Colchetes depois de um valor: texto[i], texto[a:b], texto[:b], texto[a:].
+    /// Podem se repetir: texto[1:][0].
+    fn postfix_expr(&mut self) -> PResult<Expr> {
+        let mut value = self.primary()?;
+        while self.check(&Tok::LBracket) {
+            let t = self.advance(); // [
+            let start = if self.check(&Tok::Colon) {
+                None
+            } else {
+                Some(Box::new(self.expr()?))
+            };
+            let kind = if self.eat(&Tok::Colon) {
+                let end = if self.check(&Tok::RBracket) {
+                    None
+                } else {
+                    Some(Box::new(self.expr()?))
+                };
+                ExprKind::Slice(Box::new(value), start, end)
+            } else {
+                // sem ':' é um índice, e o início é obrigatório
+                match start {
+                    Some(i) => ExprKind::Index(Box::new(value), i),
+                    None => return Err(self.err_here("esperava um índice dentro de '[ ]'")),
+                }
+            };
+            self.expect(&Tok::RBracket, "']'")?;
+            value = self.mk(kind, t.line, t.col);
+        }
+        Ok(value)
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -632,6 +663,8 @@ fn symbol_text(t: &Tok) -> &'static str {
         Tok::Arrow => "->",
         Tok::LParen => "(",
         Tok::RParen => ")",
+        Tok::LBracket => "[",
+        Tok::RBracket => "]",
         Tok::LBrace => "{",
         Tok::RBrace => "}",
         Tok::StarStar => "**",

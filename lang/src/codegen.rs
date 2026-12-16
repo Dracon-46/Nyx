@@ -51,12 +51,28 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
 }
 
 const RUNTIME_DECLS: &str = "
+; Um texto: endereço dos bytes (UTF-8, sem \\0 no fim) e tamanho em bytes.
+%nyx.str = type { ptr, i64 }
+
 declare void @nyx_print_i64(i64)
 declare void @nyx_print_f64(double)
-declare void @nyx_print_bool(i1)
-declare void @nyx_print_str(ptr)
+declare void @nyx_print_bool(i1 zeroext)
+declare void @nyx_print_str(ptr, i64)
 declare void @nyx_print_sep()
 declare void @nyx_print_end()
+declare void @nyx_str_from_i64(i64, ptr)
+declare void @nyx_str_from_f64(double, ptr)
+declare void @nyx_str_from_bool(i1 zeroext, ptr)
+declare i64 @nyx_str_to_i64(ptr, i64, i64)
+declare double @nyx_str_to_f64(ptr, i64, i64)
+declare i64 @nyx_ord(ptr, i64, i64)
+declare void @nyx_chr(i64, i64, ptr)
+declare void @nyx_erro_indice(i64, i64, i64) noreturn cold
+declare ptr @malloc(i64)
+declare i32 @memcmp(ptr, ptr, i64)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+declare i64 @llvm.smax.i64(i64, i64)
+declare i64 @llvm.smin.i64(i64, i64)
 declare double @llvm.pow.f64(double, double)
 declare double @llvm.floor.f64(double)
 ";
@@ -65,6 +81,113 @@ declare double @llvm.floor.f64(double)
 /// São `internal`: o LLVM cola o corpo delas onde forem usadas e apaga as que
 /// não forem usadas.
 const HELPERS: &str = r#"
+; a + b com textos: memória nova com os bytes de a seguidos dos de b.
+define internal %nyx.str @nyx_str_concat(%nyx.str %a, %nyx.str %b) {
+entry:
+  %pa = extractvalue %nyx.str %a, 0
+  %na = extractvalue %nyx.str %a, 1
+  %pb = extractvalue %nyx.str %b, 0
+  %nb = extractvalue %nyx.str %b, 1
+  %n = add i64 %na, %nb
+  %p = call ptr @malloc(i64 %n)
+  call void @llvm.memcpy.p0.p0.i64(ptr %p, ptr %pa, i64 %na, i1 false)
+  %meio = getelementptr i8, ptr %p, i64 %na
+  call void @llvm.memcpy.p0.p0.i64(ptr %meio, ptr %pb, i64 %nb, i1 false)
+  %r0 = insertvalue %nyx.str undef, ptr %p, 0
+  %r = insertvalue %nyx.str %r0, i64 %n, 1
+  ret %nyx.str %r
+}
+
+; a == b com textos: tamanhos iguais e mesmos bytes.
+define internal i1 @nyx_str_eq(%nyx.str %a, %nyx.str %b) {
+entry:
+  %na = extractvalue %nyx.str %a, 1
+  %nb = extractvalue %nyx.str %b, 1
+  %mesmo_tamanho = icmp eq i64 %na, %nb
+  br i1 %mesmo_tamanho, label %compara, label %fim
+compara:
+  %pa = extractvalue %nyx.str %a, 0
+  %pb = extractvalue %nyx.str %b, 0
+  %c = call i32 @memcmp(ptr %pa, ptr %pb, i64 %na)
+  %iguais = icmp eq i32 %c, 0
+  br label %fim
+fim:
+  %r = phi i1 [ false, %entry ], [ %iguais, %compara ]
+  ret i1 %r
+}
+
+; Ordem alfabética por bytes: negativo se a < b, 0 se iguais, positivo se a > b.
+define internal i32 @nyx_str_cmp(%nyx.str %a, %nyx.str %b) {
+entry:
+  %pa = extractvalue %nyx.str %a, 0
+  %na = extractvalue %nyx.str %a, 1
+  %pb = extractvalue %nyx.str %b, 0
+  %nb = extractvalue %nyx.str %b, 1
+  %a_menor = icmp ult i64 %na, %nb
+  %m = select i1 %a_menor, i64 %na, i64 %nb
+  %c = call i32 @memcmp(ptr %pa, ptr %pb, i64 %m)
+  %difere = icmp ne i32 %c, 0
+  br i1 %difere, label %pronto, label %pelo_tamanho
+pronto:
+  ret i32 %c
+pelo_tamanho:
+  ; começo igual: o mais curto vem antes ("ab" < "abc")
+  %a_maior = icmp ugt i64 %na, %nb
+  %x = zext i1 %a_maior to i32
+  %y = zext i1 %a_menor to i32
+  %r = sub i32 %x, %y
+  ret i32 %r
+}
+
+; s[i]: o byte i como texto de tamanho 1. Índice negativo conta do fim.
+; Fora do texto, para o programa com a linha do erro.
+define internal %nyx.str @nyx_str_index(%nyx.str %s, i64 %i, i64 %linha) {
+entry:
+  %p = extractvalue %nyx.str %s, 0
+  %n = extractvalue %nyx.str %s, 1
+  %negativo = icmp slt i64 %i, 0
+  %do_fim = add i64 %i, %n
+  %j = select i1 %negativo, i64 %do_fim, i64 %i
+  ; comparação sem sinal: um teste só cobre j < 0 e j >= n
+  %dentro = icmp ult i64 %j, %n
+  br i1 %dentro, label %ok, label %erro
+erro:
+  call void @nyx_erro_indice(i64 %i, i64 %n, i64 %linha)
+  unreachable
+ok:
+  %q = getelementptr i8, ptr %p, i64 %j
+  %r0 = insertvalue %nyx.str undef, ptr %q, 0
+  %r = insertvalue %nyx.str %r0, i64 1, 1
+  ret %nyx.str %r
+}
+
+; s[a:b] como no Python: lado que falta vira o começo ou o fim, negativo conta
+; do fim, e tudo é limitado ao texto. Não copia: aponta para dentro de s.
+define internal %nyx.str @nyx_str_slice(%nyx.str %s, i64 %a, i1 %tem_a, i64 %b, i1 %tem_b) {
+entry:
+  %p = extractvalue %nyx.str %s, 0
+  %n = extractvalue %nyx.str %s, 1
+  %a0 = select i1 %tem_a, i64 %a, i64 0
+  %b0 = select i1 %tem_b, i64 %b, i64 %n
+  %a_neg = icmp slt i64 %a0, 0
+  %a_fim = add i64 %a0, %n
+  %a1 = select i1 %a_neg, i64 %a_fim, i64 %a0
+  %b_neg = icmp slt i64 %b0, 0
+  %b_fim = add i64 %b0, %n
+  %b1 = select i1 %b_neg, i64 %b_fim, i64 %b0
+  %a2 = call i64 @llvm.smax.i64(i64 %a1, i64 0)
+  %a3 = call i64 @llvm.smin.i64(i64 %a2, i64 %n)
+  %b2 = call i64 @llvm.smax.i64(i64 %b1, i64 0)
+  %b3 = call i64 @llvm.smin.i64(i64 %b2, i64 %n)
+  ; fim antes do começo: pedaço vazio
+  %b4 = call i64 @llvm.smax.i64(i64 %b3, i64 %a3)
+  %q = getelementptr i8, ptr %p, i64 %a3
+  %tam = sub i64 %b4, %a3
+  %r0 = insertvalue %nyx.str undef, ptr %q, 0
+  %r = insertvalue %nyx.str %r0, i64 %tam, 1
+  ret %nyx.str %r
+}
+
 ; b ** e com inteiros: potência por quadrados (13 = 1101 em binário,
 ; então 3 ** 13 = 3^1 * 3^4 * 3^8). Expoente negativo: 1 e -1 dão 1 ou -1,
 ; o resto dá 0 (o valor de verdade fica entre 0 e 1).
@@ -118,7 +241,7 @@ fn llty(t: Type) -> &'static str {
         Type::I64 => "i64",
         Type::F64 => "double",
         Type::Bool => "i1",
-        Type::Str => "ptr",
+        Type::Str => "%nyx.str",
         Type::Unit => "void",
     }
 }
@@ -128,7 +251,7 @@ fn zero(t: Type) -> &'static str {
         Type::I64 => "0",
         Type::F64 => "0.0",
         Type::Bool => "false",
-        Type::Str => "null",
+        Type::Str => "zeroinitializer",
         Type::Unit => "",
     }
 }
@@ -181,6 +304,14 @@ fn expr_calls(e: &Expr, name: &str, targets: &Targets) -> bool {
         }
         ExprKind::Unary(_, x) => expr_calls(x, name, targets),
         ExprKind::Binary(_, l, r) => expr_calls(l, name, targets) || expr_calls(r, name, targets),
+        ExprKind::Index(v, i) => expr_calls(v, name, targets) || expr_calls(i, name, targets),
+        ExprKind::Slice(v, a, b) => {
+            expr_calls(v, name, targets)
+                || [a, b]
+                    .into_iter()
+                    .flatten()
+                    .any(|x| expr_calls(x, name, targets))
+        }
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
@@ -269,6 +400,9 @@ impl<'a> Gen<'a> {
         self.vars.clear();
         self.tmp = 0;
         self.start_block("entry");
+        // O runtime em C devolve textos escrevendo aqui. Fica no bloco de
+        // entrada para não crescer a pilha a cada volta de um laço.
+        self.emit("%nyx.tmp = alloca %nyx.str");
         let locals = self
             .checked
             .locals
@@ -462,7 +596,11 @@ impl<'a> Gen<'a> {
             ExprKind::Str(s) => {
                 self.strings.push(s.clone());
                 Val {
-                    op: format!("@.str.{}", self.strings.len() - 1),
+                    op: format!(
+                        "{{ ptr @.str.{}, i64 {} }}",
+                        self.strings.len() - 1,
+                        s.len()
+                    ),
                     ty,
                 }
             }
@@ -485,7 +623,33 @@ impl<'a> Gen<'a> {
                 Val { op: t, ty }
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, ty),
-            ExprKind::Call(name, args) => self.call(e.id, name, args, ty),
+            ExprKind::Call(name, args) => self.call(e.id, e.line, name, args, ty),
+            ExprKind::Index(value, index) => {
+                let s = self.expr(value);
+                let i = self.expr(index);
+                let t = self.new_tmp();
+                self.emit(&format!(
+                    "{} = call %nyx.str @nyx_str_index(%nyx.str {}, i64 {}, i64 {})",
+                    t, s.op, i.op, e.line
+                ));
+                Val { op: t, ty }
+            }
+            ExprKind::Slice(value, start, end) => {
+                let s = self.expr(value);
+                // lado que falta: valor 0 e marca false
+                let side = |g: &mut Self, x: &Option<Box<Expr>>| match x {
+                    Some(x) => (g.expr(x).op, "true"),
+                    None => ("0".to_string(), "false"),
+                };
+                let (a, tem_a) = side(self, start);
+                let (b, tem_b) = side(self, end);
+                let t = self.new_tmp();
+                self.emit(&format!(
+                    "{} = call %nyx.str @nyx_str_slice(%nyx.str {}, i64 {}, i1 {}, i64 {}, i1 {})",
+                    t, s.op, a, tem_a, b, tem_b
+                ));
+                Val { op: t, ty }
+            }
         }
     }
 
@@ -496,6 +660,9 @@ impl<'a> Gen<'a> {
         }
         let a = self.expr(l);
         let b = self.expr(r);
+        if a.ty == Type::Str {
+            return self.str_binary(op, &a, &b);
+        }
         let float = a.ty == Type::F64;
 
         // Operadores novos, tratados antes do match de baixo (que termina em
@@ -582,6 +749,48 @@ impl<'a> Gen<'a> {
         Val { op: t, ty }
     }
 
+    /// Operadores entre textos: + junta, == e != comparam bytes, < <= > >=
+    /// comparam em ordem alfabética.
+    fn str_binary(&mut self, op: BinOp, a: &Val, b: &Val) -> Val {
+        let args = format!("%nyx.str {}, %nyx.str {}", a.op, b.op);
+        let t = self.new_tmp();
+        if op == BinOp::Add {
+            self.emit(&format!("{} = call %nyx.str @nyx_str_concat({})", t, args));
+            return Val {
+                op: t,
+                ty: Type::Str,
+            };
+        }
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            self.emit(&format!("{} = call i1 @nyx_str_eq({})", t, args));
+            if op == BinOp::Eq {
+                return Val {
+                    op: t,
+                    ty: Type::Bool,
+                };
+            }
+            let n = self.new_tmp();
+            self.emit(&format!("{} = xor i1 {}, true", n, t));
+            return Val {
+                op: n,
+                ty: Type::Bool,
+            };
+        }
+        self.emit(&format!("{} = call i32 @nyx_str_cmp({})", t, args));
+        let cc = match op {
+            BinOp::Lt => "slt",
+            BinOp::Le => "sle",
+            BinOp::Gt => "sgt",
+            _ => "sge",
+        };
+        let r = self.new_tmp();
+        self.emit(&format!("{} = icmp {} i32 {}, 0", r, cc, t));
+        Val {
+            op: r,
+            ty: Type::Bool,
+        }
+    }
+
     /// Devolve o valor como float: se for int, converte com `sitofp`.
     fn as_float(&mut self, v: Val) -> String {
         if v.ty == Type::F64 {
@@ -623,7 +832,58 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn call(&mut self, id: usize, name: &str, args: &[Expr], ty: Type) -> Val {
+    /// As funções embutidas de um argumento: int, float, len, str, ord, chr.
+    fn builtin(&mut self, name: &str, v: Val, ty: Type, line: usize) -> Val {
+        let t = self.new_tmp();
+        match (name, v.ty) {
+            ("int", Type::F64) => self.emit(&format!("{} = fptosi double {} to i64", t, v.op)),
+            ("float", Type::I64) => self.emit(&format!("{} = sitofp i64 {} to double", t, v.op)),
+            ("str", Type::Str) => return v,
+            ("len", _) => self.emit(&format!("{} = extractvalue %nyx.str {}, 1", t, v.op)),
+            ("int", _) | ("float", _) | ("ord", _) => {
+                // texto -> número, no runtime (que mostra a linha se falhar)
+                let f = match name {
+                    "int" => "i64 @nyx_str_to_i64",
+                    "float" => "double @nyx_str_to_f64",
+                    _ => "i64 @nyx_ord",
+                };
+                let (p, n) = self.str_parts(&v);
+                self.emit(&format!(
+                    "{} = call {}(ptr {}, i64 {}, i64 {})",
+                    t, f, p, n, line
+                ));
+            }
+            ("chr", _) => {
+                self.emit(&format!(
+                    "call void @nyx_chr(i64 {}, i64 {}, ptr %nyx.tmp)",
+                    v.op, line
+                ));
+                self.emit(&format!("{} = load %nyx.str, ptr %nyx.tmp", t));
+            }
+            _ => {
+                // str(int), str(float), str(bool)
+                let (f, arg) = match v.ty {
+                    Type::I64 => ("nyx_str_from_i64", "i64"),
+                    Type::F64 => ("nyx_str_from_f64", "double"),
+                    _ => ("nyx_str_from_bool", "i1 zeroext"),
+                };
+                self.emit(&format!("call void @{}({} {}, ptr %nyx.tmp)", f, arg, v.op));
+                self.emit(&format!("{} = load %nyx.str, ptr %nyx.tmp", t));
+            }
+        }
+        Val { op: t, ty }
+    }
+
+    /// Endereço e tamanho de um texto, em dois valores separados.
+    fn str_parts(&mut self, v: &Val) -> (String, String) {
+        let p = self.new_tmp();
+        let n = self.new_tmp();
+        self.emit(&format!("{} = extractvalue %nyx.str {}, 0", p, v.op));
+        self.emit(&format!("{} = extractvalue %nyx.str {}, 1", n, v.op));
+        (p, n)
+    }
+
+    fn call(&mut self, id: usize, line: usize, name: &str, args: &[Expr], ty: Type) -> Val {
         match name {
             "print" => {
                 for (i, a) in args.iter().enumerate() {
@@ -631,13 +891,22 @@ impl<'a> Gen<'a> {
                         self.emit("call void @nyx_print_sep()");
                     }
                     let v = self.expr(a);
+                    if v.ty == Type::Str {
+                        let (p, n) = self.str_parts(&v);
+                        self.emit(&format!("call void @nyx_print_str(ptr {}, i64 {})", p, n));
+                        continue;
+                    }
                     let f = match v.ty {
                         Type::I64 => "nyx_print_i64",
                         Type::F64 => "nyx_print_f64",
-                        Type::Bool => "nyx_print_bool",
-                        _ => "nyx_print_str",
+                        _ => "nyx_print_bool",
                     };
-                    self.emit(&format!("call void @{}({} {})", f, llty(v.ty), v.op));
+                    let arg = if v.ty == Type::Bool {
+                        "i1 zeroext"
+                    } else {
+                        llty(v.ty)
+                    };
+                    self.emit(&format!("call void @{}({} {})", f, arg, v.op));
                 }
                 self.emit("call void @nyx_print_end()");
                 Val {
@@ -645,17 +914,9 @@ impl<'a> Gen<'a> {
                     ty: Type::Unit,
                 }
             }
-            "int" => {
+            "int" | "float" | "len" | "str" | "ord" | "chr" => {
                 let v = self.expr(&args[0]);
-                let t = self.new_tmp();
-                self.emit(&format!("{} = fptosi double {} to i64", t, v.op));
-                Val { op: t, ty }
-            }
-            "float" => {
-                let v = self.expr(&args[0]);
-                let t = self.new_tmp();
-                self.emit(&format!("{} = sitofp i64 {} to double", t, v.op));
-                Val { op: t, ty }
+                self.builtin(name, v, ty, line)
             }
             _ => {
                 let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();

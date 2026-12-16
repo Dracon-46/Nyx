@@ -25,7 +25,7 @@ linguagem funcionar de ponta a ponta. Ela vai crescer junto com o NyxOS.
 | `int`   | inteiro de 64 bits com sinal        | `42`, `-7`       |
 | `float` | número com casas decimais (64 bits) | `3.14`, `1.0`    |
 | `bool`  | verdadeiro ou falso                 | `true`, `false`  |
-| `str`   | texto (na v0, só literais)          | `"olá"`          |
+| `str`   | texto UTF-8 (veja [Textos](#textos)) | `"olá"`          |
 
 Não existe conversão automática entre `int` e `float`. Para converter:
 `float(x)` e `int(y)` (este último corta as casas decimais).
@@ -160,16 +160,47 @@ Os comandos fora de funções formam o programa principal e rodam em ordem, como
 em um script Python. Na v0, funções não enxergam variáveis do programa
 principal.
 
+## Textos
+
+Um texto é um par (endereço, tamanho), como em Rust e Go: saber o tamanho é
+instantâneo, e um pedaço aponta para dentro do texto original, sem copiar.
+Os bytes são UTF-8, e tamanho e posições contam **bytes**: `"á"` ocupa 2.
+
+```nyx
+s = "Nyx rápida"
+len(s)          # 11
+s[0]            # "N"       (texto de 1 byte)
+s[-1]           # "a"       (negativo conta do fim)
+s[0:3]          # "Nyx"     (pedaço, como no Python)
+s[4:]           # "rápida"
+s[:3]           # "Nyx"
+"ab" + "cd"     # "abcd"
+s += "!"        # junta no fim
+"ab" < "abc"    # true      (ordem alfabética por bytes)
+```
+
+- Índice fora do texto para o programa: `erro na linha 3: índice 3 fora do
+  texto de tamanho 3`. Pedaços nunca dão erro: os limites são ajustados ao
+  texto, como no Python.
+- Juntar textos cria memória nova. Na v0, essa memória não é liberada.
+
 ## Funções embutidas
 
-| Função       | O que faz                                              |
-|--------------|--------------------------------------------------------|
-| `print(...)` | mostra os valores separados por espaço e pula linha    |
-| `int(x)`     | converte `float` em `int`                                |
-| `float(x)`   | converte `int` em `float`                                |
+| Função       | O que faz                                                    |
+|--------------|--------------------------------------------------------------|
+| `print(...)` | mostra os valores separados por espaço e pula linha          |
+| `int(x)`     | `float` → `int` (corta as casas) ou `str` → `int` (`int("42")`) |
+| `float(x)`   | `int` → `float` ou `str` → `float` (`float("2.5")`)          |
+| `str(x)`     | `int`, `float` ou `bool` → `str` (`str(42)` = `"42"`)        |
+| `len(s)`     | tamanho do texto em bytes                                    |
+| `ord(c)`     | código Unicode de um caractere (`ord("A")` = 65)             |
+| `chr(n)`     | caractere de um código Unicode (`chr(65)` = `"A"`)           |
+
+`int("12a")`, `chr(-1)` e `ord("ab")` param o programa com a linha do erro.
 
 ## Fora da v0 (próximas versões)
 
-Listas e arrays, structs, strings dinâmicas, módulos, ponteiros e acesso direto
+Listas e arrays, structs, enums com `match`, dicionários, leitura de arquivos,
+liberação de memória, módulos, ponteiros e acesso direto
 à memória, assembly embutido, chamada de funções C (FFI), concorrência, e
 compilação sem sistema operacional por baixo (para o NyxOS).

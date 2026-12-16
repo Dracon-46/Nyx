@@ -1,0 +1,57 @@
+# Textos: tamanho, índice, pedaço, juntar, comparar e converter.
+s = "Nyx rápida"
+print(len(s), len(""), len("olá"))        # bytes UTF-8: "á" ocupa 2
+print(s[0], s[2], s[-1], s[-3])
+print(s[0:3], s[4:], s[:3], s[-6:], s[2:2], s[5:1], s[-100:100])
+print("ab" + "cd", "x" + "", s[1:][0])
+
+t = "a"
+t += "b"
+t += "c"
+print(t, t == "abc", t != "abc", "abc" == "abd")
+print("a" < "b", "ab" < "abc", "b" > "abc", "abc" <= "abc", "" < "a", "Z" < "a")
+
+print(str(42) + "!", str(-7), str(2.5), str(10.0), str(true), str("já"))
+print(int("42") + 1, int("  -17 "), int("9223372036854775807"), float("2.5") * 2.0)
+print(ord("A"), ord("á"), ord("€"), chr(65), chr(225), chr(8364), chr(ord("a") + 1))
+
+# Funções recebendo e devolvendo texto, inclusive genéricas.
+func repete(texto: str, vezes: int) -> str:
+    r = ""
+    i = 0
+    while i < vezes:
+        r += texto
+        i += 1
+    return r
+
+func primeiro(x):
+    return x[0]
+
+print(repete("ha", 3), repete("x", 0) == "", primeiro("Nyx"))
+
+# Um mini leitor de tokens: separa números, nomes e sinais.
+func eh_digito(c: str) -> bool:
+    return c >= "0" and c <= "9"
+
+func eh_letra(c: str) -> bool:
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "_"
+
+codigo = "total = preco * 12 + taxa_extra"
+i = 0
+while i < len(codigo):
+    c = codigo[i]
+    if c == " ":
+        i += 1
+    elif eh_digito(c):
+        inicio = i
+        while i < len(codigo) and eh_digito(codigo[i]):
+            i += 1
+        print("NUMERO", int(codigo[inicio:i]))
+    elif eh_letra(c):
+        inicio = i
+        while i < len(codigo) and (eh_letra(codigo[i]) or eh_digito(codigo[i])):
+            i += 1
+        print("NOME", codigo[inicio:i])
+    else:
+        print("SINAL", c)
+        i += 1

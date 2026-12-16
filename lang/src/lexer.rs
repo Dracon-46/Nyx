@@ -72,6 +72,8 @@ pub enum Tok {
     Arrow,
     LParen,
     RParen,
+    LBracket, // [
+    RBracket, // ]
     LBrace,
     RBrace,
     // estrutura
@@ -147,12 +149,12 @@ impl<'a> Lexer<'a> {
         CompileError::new(line, col, msg)
     }
 
-    /// Indentação só conta fora de qualquer par de ( ) ou { }.
+    /// Indentação só conta fora de qualquer par de ( ), [ ] ou { }.
     fn indentation_active(&self) -> bool {
         self.brackets.is_empty()
     }
 
-    /// Quebra de linha é separador fora de ( ) — no topo ou dentro de { }.
+    /// Quebra de linha é separador fora de ( ) e [ ]: no topo ou dentro de { }.
     fn newline_significant(&self) -> bool {
         matches!(self.brackets.last(), None | Some('{'))
     }
@@ -388,16 +390,17 @@ impl<'a> Lexer<'a> {
         Err(self.err(line, col, format!("caractere inesperado '{}'", c)))
     }
 
-    /// Guarda o sinal. Parênteses e chaves também atualizam a pilha `brackets`.
+    /// Guarda o sinal. Parênteses, colchetes e chaves também atualizam a pilha `brackets`.
     fn push_symbol(&mut self, tok: Tok, line: usize, col: usize) -> Result<(), CompileError> {
         match tok {
             Tok::LParen => self.brackets.push('('),
+            Tok::LBracket => self.brackets.push('['),
             Tok::LBrace => self.brackets.push('{'),
-            Tok::RParen | Tok::RBrace => {
-                let (open, close) = if tok == Tok::RParen {
-                    ('(', ')')
-                } else {
-                    ('{', '}')
+            Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                let (open, close) = match tok {
+                    Tok::RParen => ('(', ')'),
+                    Tok::RBracket => ('[', ']'),
+                    _ => ('{', '}'),
                 };
                 match self.brackets.pop() {
                     Some(b) if b == open => {}
@@ -468,6 +471,8 @@ fn symbol_tok(text: &str) -> Option<Tok> {
         ";" => Tok::Semi,
         "(" => Tok::LParen,
         ")" => Tok::RParen,
+        "[" => Tok::LBracket,
+        "]" => Tok::RBracket,
         "{" => Tok::LBrace,
         "}" => Tok::RBrace,
         _ => return None,
