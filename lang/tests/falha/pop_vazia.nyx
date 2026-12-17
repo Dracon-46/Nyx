@@ -1,0 +1,4 @@
+l: list[int] = []
+l.append(1)
+print(l.pop())
+print(l.pop())

@@ -73,6 +73,7 @@ pub enum Tok {
     LParen,
     RParen,
     LBracket, // [
+    Dot,      // .  (lista.append)
     RBracket, // ]
     LBrace,
     RBrace,
@@ -468,6 +469,7 @@ fn symbol_tok(text: &str) -> Option<Tok> {
         "->" => Tok::Arrow,
         ":" => Tok::Colon,
         "," => Tok::Comma,
+        "." => Tok::Dot,
         ";" => Tok::Semi,
         "(" => Tok::LParen,
         ")" => Tok::RParen,

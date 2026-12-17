@@ -1,0 +1,76 @@
+# Listas: criar, ler, alterar, crescer e imprimir.
+numeros = [10, 20, 30]
+print(numeros)
+print(len(numeros), numeros[0], numeros[-1])
+
+numeros[1] = 25
+numeros[0] += 5
+print(numeros)
+
+numeros.append(40)
+print(numeros, len(numeros))
+print(numeros.pop(), numeros)
+
+# lista vazia precisa do tipo
+nomes: list[str] = []
+nomes.append("Ana")
+nomes.append("Bia")
+nomes.append("it's")
+print(nomes)
+print("nomes:", nomes[0], nomes[1])
+
+# crescer bastante (a capacidade dobra várias vezes)
+quadrados: list[int] = []
+i = 0
+while i < 1000:
+    quadrados.append(i * i)
+    i += 1
+print(len(quadrados), quadrados[999], quadrados[-2])
+
+# soma com laço
+total = 0
+i = 0
+while i < len(quadrados):
+    total += quadrados[i]
+    i += 1
+print(total)
+
+# float, bool e lista de listas
+print([1.5, 2.0], [true, false])
+grade = [[1, 2], [3, 4]]
+grade[1][0] = 30
+grade.append([])
+print(grade, grade[1][0], len(grade[2]))
+
+# listas são compartilhadas, como no Python
+a = [1, 2]
+b = a
+b.append(3)
+print(a)
+
+# lista como parâmetro e retorno
+func dobrados(xs: list[int]) -> list[int]:
+    r: list[int] = []
+    i = 0
+    while i < len(xs):
+        r.append(xs[i] * 2)
+        i += 1
+    return r
+
+func preenche(xs: list[float]):
+    xs.append(0.5)
+
+print(dobrados([1, 2, 3]))
+fs: list[float] = []
+preenche(fs)
+preenche(fs)
+print(fs)
+
+# função genérica com lista
+func primeiro(xs):
+    return xs[0]
+
+print(primeiro([7, 8]), primeiro(["x", "y"]))
+
+# textos com caracteres especiais
+print(["a\nb", "\"q\"", "é"])

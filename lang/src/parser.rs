@@ -170,6 +170,16 @@ impl Parser {
             "float" => Ok(Type::F64),
             "bool" => Ok(Type::Bool),
             "str" => Ok(Type::Str),
+            // list[T], e T pode ser outra lista: list[list[int]]
+            "list" => {
+                self.expect(
+                    &Tok::LBracket,
+                    "'[' e o tipo dos elementos (ex.: list[int])",
+                )?;
+                let elem = self.type_name()?;
+                self.expect(&Tok::RBracket, "']'")?;
+                Ok(Type::list_of(elem))
+            }
             _ => Err(CompileError::new(
                 l,
                 c,
@@ -301,7 +311,33 @@ impl Parser {
                     value,
                 }
             }
-            _ => StmtKind::Expr(self.expr()?),
+            _ => {
+                let e = self.expr()?;
+                // lista[i] = valor  ou  lista[i] += valor
+                let op = if self.check(&Tok::Assign) {
+                    Some(None)
+                } else {
+                    compound_op(self.peek()).map(Some)
+                };
+                match (op, e.kind) {
+                    (Some(op), ExprKind::Index(target, index)) => {
+                        self.advance(); // = ou +=, -=...
+                        let value = self.expr()?;
+                        StmtKind::IndexAssign {
+                            target: *target,
+                            index: *index,
+                            op,
+                            value,
+                        }
+                    }
+                    (Some(_), _) => {
+                        return Err(self.err_here(
+                            "só dá para atribuir a uma variável (x = 1) ou a um item de lista (l[0] = 1)",
+                        ));
+                    }
+                    (None, kind) => StmtKind::Expr(Expr { kind, ..e }),
+                }
+            }
         };
         self.end_of_stmt()?;
         Ok(Stmt { kind, line, col })
@@ -542,11 +578,33 @@ impl Parser {
         Ok(base)
     }
 
-    /// Colchetes depois de um valor: texto[i], texto[a:b], texto[:b], texto[a:].
-    /// Podem se repetir: texto[1:][0].
+    /// Depois de um valor: colchetes (texto[i], texto[a:b], texto[:b], texto[a:])
+    /// e métodos (lista.append(x)). Podem se repetir: m[0][1], texto[1:][0].
     fn postfix_expr(&mut self) -> PResult<Expr> {
         let mut value = self.primary()?;
-        while self.check(&Tok::LBracket) {
+        loop {
+            if self.check(&Tok::Dot) {
+                let t = self.advance(); // .
+                let method = self.ident("o nome do método depois de '.'")?;
+                self.expect(&Tok::LParen, "'(' depois do nome do método")?;
+                let mut args = Vec::new();
+                while !self.check(&Tok::RParen) {
+                    args.push(self.expr()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&Tok::RParen, "')'")?;
+                value = self.mk(
+                    ExprKind::Method(Box::new(value), method, args),
+                    t.line,
+                    t.col,
+                );
+                continue;
+            }
+            if !self.check(&Tok::LBracket) {
+                break;
+            }
             let t = self.advance(); // [
             let start = if self.check(&Tok::Colon) {
                 None
@@ -586,6 +644,18 @@ impl Parser {
                 let e = self.expr()?;
                 self.expect(&Tok::RParen, "')'")?;
                 return Ok(e);
+            }
+            // [a, b, c]; aceita vírgula sobrando no fim: [a, b,]
+            Tok::LBracket => {
+                let mut items = Vec::new();
+                while !self.check(&Tok::RBracket) {
+                    items.push(self.expr()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&Tok::RBracket, "']' para fechar a lista")?;
+                ExprKind::List(items)
             }
             Tok::Ident(name) => {
                 if self.eat(&Tok::LParen) {
@@ -664,6 +734,7 @@ fn symbol_text(t: &Tok) -> &'static str {
         Tok::LParen => "(",
         Tok::RParen => ")",
         Tok::LBracket => "[",
+        Tok::Dot => ".",
         Tok::RBracket => "]",
         Tok::LBrace => "{",
         Tok::RBrace => "}",
