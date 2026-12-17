@@ -1,0 +1,8 @@
+s = ""
+for i in range(300000):
+    s += str(i)
+c = 0
+for ch in s:
+    if ch == "7":
+        c += 1
+print(len(s), c)

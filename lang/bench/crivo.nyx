@@ -1,0 +1,19 @@
+n = 50000000
+eh: list[bool] = []
+for i in range(n + 1):
+    eh.append(true)
+eh[0] = false
+eh[1] = false
+i = 2
+while i * i <= n:
+    if eh[i]:
+        j = i * i
+        while j <= n:
+            eh[j] = false
+            j += i
+    i += 1
+c = 0
+for k in range(n + 1):
+    if eh[k]:
+        c += 1
+print(c)

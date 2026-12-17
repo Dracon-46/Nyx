@@ -1,0 +1,8 @@
+d: dict[int, int] = {}
+for i in range(2000000):
+    k = (i * 7919) % 1000003
+    d[k] = d.get(k, 0) + 1
+s = 0
+for i in range(1000003):
+    s += d.get(i, 0) * (i % 7)
+print(len(d), s)
