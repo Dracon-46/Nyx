@@ -17,11 +17,19 @@
  * elas pelo hash da chave. As chaves são int ou str.
  *
  * Na v0, a memória dos textos, listas e dicionários novos não é liberada.
+ *
+ * Segurança: toda memória pedida é conferida (falta de memória encerra o
+ * programa com uma mensagem), todo tamanho é conferido contra estouro antes
+ * de virar bytes, textos do programa que aparecem em mensagens de erro são
+ * mostrados com os caracteres de controle escapados, e os dicionários usam
+ * um hash com chave secreta sorteada a cada execução.
  */
 /* No Windows, o C da Microsoft chama fopen de inseguro e sugere fopen_s, que
  * só existe lá. fopen é o padrão do C e é usado com cuidado aqui. */
 #define WIN32_LEAN_AND_MEAN
 #define _CRT_SECURE_NO_WARNINGS
+/* rand_s, o gerador de números aleatórios do sistema no Windows */
+#define _CRT_RAND_S
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -33,7 +41,10 @@
 #include <windows.h>
 #include <shellapi.h>
 #else
+#include <signal.h>
+#include <sys/random.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 typedef struct {
@@ -74,6 +85,78 @@ _Noreturn static void nyx_falha(int64_t linha, const char *fmt, ...) {
     exit(1);
 }
 
+/* Texto do programa dentro de uma mensagem de erro: no máximo 80 bytes, com os
+ * caracteres de controle escritos com barra. Assim um texto vindo de fora (um
+ * arquivo, um argumento) não consegue mandar comandos para o terminal
+ * (sequências de escape) nem esconder ou falsificar a mensagem. */
+static const char *mostra(const char *p, int64_t n) {
+    static char buf[80 * 8 + 8];
+    int64_t limite = n > 80 ? 80 : n;
+    size_t j = 0;
+    for (int64_t i = 0; i < limite; i++) {
+        unsigned char c = (unsigned char)p[i];
+        /* U+0080 a U+009F (C2 80 a C2 9F em UTF-8) também são controles */
+        int c1 = c == 0xC2 && i + 1 < limite && ((unsigned char)p[i + 1] & 0xE0) == 0x80;
+        if (c == '\n') {
+            buf[j++] = '\\';
+            buf[j++] = 'n';
+        } else if (c == '\t') {
+            buf[j++] = '\\';
+            buf[j++] = 't';
+        } else if (c == '\r') {
+            buf[j++] = '\\';
+            buf[j++] = 'r';
+        } else if (c == '\\' || c == '"') {
+            buf[j++] = '\\';
+            buf[j++] = (char)c;
+        } else if (c < 0x20 || c == 0x7F) {
+            j += (size_t)snprintf(buf + j, sizeof buf - j, "\\x%02x", c);
+        } else if (c1) {
+            j += (size_t)snprintf(buf + j, sizeof buf - j, "\\xc2\\x%02x", (unsigned char)p[i + 1]);
+            i++;
+        } else {
+            buf[j++] = (char)c;
+        }
+    }
+    if (n > limite) {
+        memcpy(buf + j, "...", 3);
+        j += 3;
+    }
+    buf[j] = 0;
+    return buf;
+}
+
+_Noreturn static void memoria_esgotada(void) {
+    fflush(stdout);
+    fputs("erro: memória esgotada\n", stderr);
+    exit(1);
+}
+
+/* n itens de `tam` bytes, em bytes; conta que estoura é falta de memória. */
+static size_t bytes(int64_t n, int64_t tam) {
+    if (n < 0 || tam < 0 || (tam > 0 && n > INT64_MAX / tam)) memoria_esgotada();
+    return (size_t)(n * tam);
+}
+
+void nyx_erro_estouro(int64_t linha) {
+    nyx_falha(linha, "estouro de int: o resultado não cabe em 64 bits "
+                     "(de -9223372036854775808 a 9223372036854775807)");
+}
+
+void nyx_erro_divisao_zero(int64_t linha) { nyx_falha(linha, "divisão por zero"); }
+
+void nyx_erro_deslocamento(int64_t n, int64_t linha) {
+    nyx_falha(linha, "deslocamento de %lld bits; use de 0 a 63 (o int tem 64 bits)", (long long)n);
+}
+
+static int formata_f64(double v, char *buf, size_t tam);
+
+void nyx_erro_float_int(double v, int64_t linha) {
+    char buf[64];
+    formata_f64(v, buf, sizeof buf);
+    nyx_falha(linha, "int() recebeu %s, que não cabe em int", buf);
+}
+
 void nyx_erro_indice(int64_t i, int64_t n, int64_t linha) {
     nyx_falha(linha, "índice %lld fora do texto de tamanho %lld", (long long)i, (long long)n);
 }
@@ -92,12 +175,12 @@ void nyx_erro_pop_vazia(int64_t linha) {
 
 static void *aloca(size_t n) {
     void *p = malloc(n ? n : 1);
-    if (!p) {
-        fputs("erro: memória esgotada\n", stderr);
-        exit(1);
-    }
+    if (!p) memoria_esgotada();
     return p;
 }
+
+/* Memória para o código gerado (textos novos, structs, variantes). */
+void *nyx_aloca(int64_t n) { return aloca(bytes(n, 1)); }
 
 /* ---------- listas ---------- */
 
@@ -106,19 +189,17 @@ NyxList *nyx_list_new(int64_t tam_item, int64_t n) {
     NyxList *l = aloca(sizeof(NyxList));
     l->capacidade = n < 4 ? 4 : n;
     l->tamanho = n;
-    l->dados = aloca((size_t)(l->capacidade * tam_item));
+    l->dados = aloca(bytes(l->capacidade, tam_item));
     return l;
 }
 
 /* Lista cheia: dobra a capacidade. Dobrar faz cada append custar, na média,
  * uma cópia de item só, por mais que a lista cresça. */
 void nyx_list_grow(NyxList *l, int64_t tam_item) {
+    if (l->capacidade > INT64_MAX / 2) memoria_esgotada();
     int64_t nova = l->capacidade * 2;
-    char *dados = realloc(l->dados, (size_t)(nova * tam_item));
-    if (!dados) {
-        fputs("erro: memória esgotada\n", stderr);
-        exit(1);
-    }
+    char *dados = realloc(l->dados, bytes(nova, tam_item));
+    if (!dados) memoria_esgotada();
     l->dados = dados;
     l->capacidade = nova;
 }
@@ -142,22 +223,83 @@ typedef struct {
 #define D_HASH 16
 #define D_VALOR 24
 
-static uint64_t hash_int(int64_t k) {
-    /* splitmix64: espalha os bits, para chaves 1, 2, 3... não colidirem */
-    uint64_t x = (uint64_t)k + 0x9E3779B97F4A7C15ull;
-    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-    return x ^ (x >> 31);
+/* Chave secreta dos hashes, sorteada no começo de cada execução (nyx_init).
+ * Sem ela, quem escolhe as chaves de um dicionário (lidas de um arquivo ou
+ * de um argumento) poderia escolher chaves que caem todas no mesmo lugar da
+ * tabela, e cada busca passaria por todas elas (ataque HashDoS). */
+static uint64_t chave0, chave1;
+
+#define ROTL(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
+#define SIPROUND                                                                                   \
+    do {                                                                                           \
+        v0 += v1;                                                                                  \
+        v1 = ROTL(v1, 13);                                                                         \
+        v1 ^= v0;                                                                                  \
+        v0 = ROTL(v0, 32);                                                                         \
+        v2 += v3;                                                                                  \
+        v3 = ROTL(v3, 16);                                                                         \
+        v3 ^= v2;                                                                                  \
+        v0 += v3;                                                                                  \
+        v3 = ROTL(v3, 21);                                                                         \
+        v3 ^= v0;                                                                                  \
+        v2 += v1;                                                                                  \
+        v1 = ROTL(v1, 17);                                                                         \
+        v1 ^= v2;                                                                                  \
+        v2 = ROTL(v2, 32);                                                                         \
+    } while (0)
+
+/* SipHash-1-3, o mesmo hash dos dicionários do Python e do Rust: sem conhecer
+ * a chave, não dá para achar chaves que colidem. */
+static uint64_t siphash(const unsigned char *s, int64_t n) {
+    uint64_t v0 = chave0 ^ 0x736F6D6570736575ull;
+    uint64_t v1 = chave1 ^ 0x646F72616E646F6Dull;
+    uint64_t v2 = chave0 ^ 0x6C7967656E657261ull;
+    uint64_t v3 = chave1 ^ 0x7465646279746573ull;
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t m;
+        memcpy(&m, s + i, 8);
+        v3 ^= m;
+        SIPROUND;
+        v0 ^= m;
+    }
+    uint64_t b = (uint64_t)n << 56;
+    for (int64_t j = n - 1; j >= i; j--) b |= (uint64_t)s[j] << (8 * (j - i));
+    v3 ^= b;
+    SIPROUND;
+    v0 ^= b;
+    v2 ^= 0xFF;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    return v0 ^ v1 ^ v2 ^ v3;
 }
 
+static uint64_t hash_int(int64_t k) { return siphash((const unsigned char *)&k, 8); }
+
 static uint64_t hash_texto(const char *p, int64_t n) {
-    /* FNV-1a */
-    uint64_t h = 0xCBF29CE484222325ull;
-    for (int64_t i = 0; i < n; i++) {
-        h ^= (unsigned char)p[i];
-        h *= 0x100000001B3ull;
+    return siphash((const unsigned char *)p, n);
+}
+
+/* Sorteia a chave com o gerador de números aleatórios do sistema. */
+static void sorteia_chaves(void) {
+    uint64_t k[2];
+#ifdef _WIN32
+    unsigned int *w = (unsigned int *)k;
+    for (int i = 0; i < 4; i++) {
+        if (rand_s(&w[i]) != 0) {
+            fputs("erro: não consegui números aleatórios do sistema\n", stderr);
+            exit(1);
+        }
     }
-    return h;
+#else
+    if (getentropy(k, sizeof k) != 0) {
+        fputs("erro: não consegui números aleatórios do sistema\n", stderr);
+        exit(1);
+    }
+#endif
+    chave0 = k[0];
+    chave1 = k[1];
 }
 
 static char *entrada(NyxDict *d, int64_t i) { return d->entradas + i * d->tam_entrada; }
@@ -169,7 +311,7 @@ NyxDict *nyx_dict_new(int64_t chave_texto, int64_t tam_valor) {
     d->tam_valor = tam_valor;
     d->tam_entrada = D_VALOR + ((tam_valor + 7) / 8) * 8;
     d->cap = 8;
-    d->entradas = aloca((size_t)(d->cap * d->tam_entrada));
+    d->entradas = aloca(bytes(d->cap, d->tam_entrada));
     d->mascara = 15;
     d->indices = aloca(16 * sizeof(int64_t));
     memset(d->indices, 0xFF, 16 * sizeof(int64_t)); /* tudo -1 */
@@ -197,8 +339,8 @@ static int64_t procura(NyxDict *d, uint64_t h, int64_t k, const char *p, int64_t
 static void reindexa(NyxDict *d) {
     int64_t tam = (d->mascara + 1) * 2;
     free(d->indices);
-    d->indices = aloca((size_t)tam * sizeof(int64_t));
-    memset(d->indices, 0xFF, (size_t)tam * sizeof(int64_t));
+    d->indices = aloca(bytes(tam, (int64_t)sizeof(int64_t)));
+    memset(d->indices, 0xFF, bytes(tam, (int64_t)sizeof(int64_t)));
     d->mascara = tam - 1;
     for (int64_t i = 0; i < d->tamanho; i++) {
         uint64_t h = *(uint64_t *)(entrada(d, i) + D_HASH);
@@ -216,12 +358,10 @@ static void *lugar(NyxDict *d, int64_t k, const char *p, int64_t n, int cria) {
     if (d->indices[j] >= 0) return entrada(d, d->indices[j]) + D_VALOR;
     if (!cria) return NULL;
     if (d->tamanho == d->cap) {
+        if (d->cap > INT64_MAX / 2) memoria_esgotada();
         d->cap *= 2;
-        d->entradas = realloc(d->entradas, (size_t)(d->cap * d->tam_entrada));
-        if (!d->entradas) {
-            fputs("erro: memória esgotada\n", stderr);
-            exit(1);
-        }
+        d->entradas = realloc(d->entradas, bytes(d->cap, d->tam_entrada));
+        if (!d->entradas) memoria_esgotada();
     }
     int64_t i = d->tamanho++;
     char *e = entrada(d, i);
@@ -255,7 +395,7 @@ void *nyx_dict_get_int(NyxDict *d, int64_t k, int64_t linha) {
 
 void *nyx_dict_get_str(NyxDict *d, const char *p, int64_t n, int64_t linha) {
     void *v = lugar(d, 0, p, n, 0);
-    if (!v) nyx_falha(linha, "a chave \"%.*s\" não existe no dicionário", (int)n, p);
+    if (!v) nyx_falha(linha, "a chave \"%s\" não existe no dicionário", mostra(p, n));
     return v;
 }
 
@@ -310,8 +450,57 @@ static char *para_utf8(const wchar_t *w) {
 }
 #endif
 
-/* Chamada no começo do main gerado, para args() achar os argumentos. */
+/* Recursão funda demais enche a pilha. Sem isto, o sistema mata o programa
+ * sem explicar (no Linux, com "Segmentation fault"). */
+#define MSG_PILHA "erro: a pilha estourou (recursão funda demais?)\n"
+#ifdef _WIN32
+static LONG WINAPI pilha_estourou(EXCEPTION_POINTERS *e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW)
+        return EXCEPTION_CONTINUE_SEARCH;
+    fflush(stdout);
+    fputs(MSG_PILHA, stderr);
+    fflush(stderr);
+    ExitProcess(1);
+}
+
+static void protege_pilha(void) {
+    /* espaço guardado no fim da pilha para a função acima conseguir rodar */
+    ULONG reserva = 64 * 1024;
+    SetThreadStackGuarantee(&reserva);
+    AddVectoredExceptionHandler(1, pilha_estourou);
+}
+#else
+static void pilha_estourou(int sinal) {
+    (void)sinal;
+    fflush(stdout);
+    static const char msg[] = MSG_PILHA;
+    ssize_t r = write(2, msg, sizeof msg - 1);
+    (void)r;
+    _exit(1);
+}
+
+static void protege_pilha(void) {
+    /* a função acima roda numa pilha separada, já que a normal acabou */
+    stack_t pilha;
+    pilha.ss_size = 64 * 1024;
+    pilha.ss_sp = aloca(pilha.ss_size);
+    pilha.ss_flags = 0;
+    sigaltstack(&pilha, NULL);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = pilha_estourou;
+    sa.sa_flags = SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+#endif
+
+/* Chamada no começo do main gerado: prepara a chave dos hashes, a proteção
+ * da pilha e os argumentos para args(). */
 void nyx_init(int argc, char **argv) {
+    sorteia_chaves();
+    protege_pilha();
     nyx_argc = argc;
     nyx_argv = argv;
 #ifdef _WIN32
@@ -366,9 +555,13 @@ NyxList *nyx_args(void) {
     return l;
 }
 
-/* Texto da Nyx -> texto do C (com \0 no fim), para fopen e system. */
-static char *texto_c(const char *p, int64_t n) {
-    char *c = aloca((size_t)n + 1);
+/* Texto da Nyx -> texto do C (com \0 no fim), para fopen e system. Um \0 no
+ * meio cortaria o texto: "dados.txt\0.png" viraria "dados.txt", e quem
+ * conferiu o final do nome seria enganado. Por isso ele é recusado. */
+static char *texto_c(const char *p, int64_t n, const char *oque, int64_t linha) {
+    if (n > 0 && memchr(p, 0, (size_t)n))
+        nyx_falha(linha, "%s não pode ter o caractere \\0: \"%s\"", oque, mostra(p, n));
+    char *c = aloca(bytes(n, 1) + 1);
     if (n) memcpy(c, p, (size_t)n);
     c[n] = 0;
     return c;
@@ -376,9 +569,9 @@ static char *texto_c(const char *p, int64_t n) {
 
 /* read_file(caminho): o arquivo inteiro, como texto. */
 void nyx_read_file(const char *p, int64_t n, int64_t linha, NyxStr *out) {
-    char *caminho = texto_c(p, n);
+    char *caminho = texto_c(p, n, "o caminho", linha);
     FILE *f = abre(caminho, "rb");
-    if (!f) nyx_falha(linha, "não consegui abrir o arquivo '%s'", caminho);
+    if (!f) nyx_falha(linha, "não consegui abrir o arquivo '%s'", mostra(p, n));
     size_t cap = 4096, tam = 0;
     char *buf = aloca(cap);
     for (;;) {
@@ -387,9 +580,9 @@ void nyx_read_file(const char *p, int64_t n, int64_t linha, NyxStr *out) {
         if (tam < cap) break;
         cap *= 2;
         buf = realloc(buf, cap);
-        if (!buf) nyx_falha(linha, "memória esgotada lendo '%s'", caminho);
+        if (!buf) memoria_esgotada();
     }
-    if (ferror(f)) nyx_falha(linha, "erro lendo o arquivo '%s'", caminho);
+    if (ferror(f)) nyx_falha(linha, "erro lendo o arquivo '%s'", mostra(p, n));
     fclose(f);
     free(caminho);
     out->p = buf;
@@ -398,11 +591,11 @@ void nyx_read_file(const char *p, int64_t n, int64_t linha, NyxStr *out) {
 
 /* write_file(caminho, texto): cria ou substitui o arquivo. */
 void nyx_write_file(const char *p, int64_t n, const char *q, int64_t m, int64_t linha) {
-    char *caminho = texto_c(p, n);
+    char *caminho = texto_c(p, n, "o caminho", linha);
     FILE *f = abre(caminho, "wb");
-    if (!f) nyx_falha(linha, "não consegui criar o arquivo '%s'", caminho);
+    if (!f) nyx_falha(linha, "não consegui criar o arquivo '%s'", mostra(p, n));
     if (fwrite(q, 1, (size_t)m, f) != (size_t)m || fclose(f) != 0)
-        nyx_falha(linha, "erro gravando o arquivo '%s'", caminho);
+        nyx_falha(linha, "erro gravando o arquivo '%s'", mostra(p, n));
     free(caminho);
 }
 
@@ -412,9 +605,11 @@ _Noreturn void nyx_exit(int64_t codigo) {
     exit((int)codigo);
 }
 
-/* run(comando): roda no terminal do sistema e devolve o código de saída. */
-int64_t nyx_run(const char *p, int64_t n) {
-    char *cmd = texto_c(p, n);
+/* run(comando): roda no terminal do sistema e devolve o código de saída.
+ * O comando passa pelo terminal (sh ou cmd): quem monta o comando com um
+ * texto vindo de fora precisa tomar cuidado com aspas, ; e & (veja o SPEC). */
+int64_t nyx_run(const char *p, int64_t n, int64_t linha) {
+    char *cmd = texto_c(p, n, "o comando", linha);
     fflush(stdout); /* o que já foi impresso sai antes da saída do comando */
     int r = roda(cmd);
     free(cmd);
@@ -504,7 +699,7 @@ void nyx_print_repr_str(const char *p, int64_t n) {
 
 /* Copia n bytes para memória nova e devolve o texto. */
 static NyxStr copia(const char *buf, size_t n) {
-    char *p = malloc(n ? n : 1);
+    char *p = aloca(n);
     memcpy(p, buf, n);
     NyxStr s = {p, (int64_t)n};
     return s;
@@ -542,36 +737,38 @@ int64_t nyx_str_to_i64(const char *p, int64_t n, int64_t linha) {
         i++;
     }
     if (i >= n || !eh_digito(p[i]))
-        nyx_falha(linha, "int() não conseguiu converter \"%.*s\"", (int)n, p);
+        nyx_falha(linha, "int() não conseguiu converter \"%s\"", mostra(p, n));
     /* O menor int (-9223372036854775808) tem um a mais que o maior. */
     uint64_t limite = negativo ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
     uint64_t v = 0;
     while (i < n && eh_digito(p[i])) {
         uint64_t d = (uint64_t)(p[i] - '0');
         if (v > (limite - d) / 10)
-            nyx_falha(linha, "número grande demais para int: \"%.*s\"", (int)n, p);
+            nyx_falha(linha, "número grande demais para int: \"%s\"", mostra(p, n));
         v = v * 10 + d;
         i++;
     }
     while (i < n && eh_espaco(p[i])) i++;
     if (i != n)
-        nyx_falha(linha, "int() não conseguiu converter \"%.*s\"", (int)n, p);
+        nyx_falha(linha, "int() não conseguiu converter \"%s\"", mostra(p, n));
     return negativo ? (int64_t)(0 - v) : (int64_t)v;
 }
 
 double nyx_str_to_f64(const char *p, int64_t n, int64_t linha) {
     /* strtod precisa de \0 no fim, que os textos da Nyx não têm. */
-    char *buf = malloc((size_t)n + 1);
-    memcpy(buf, p, (size_t)n);
+    char *buf = aloca(bytes(n, 1) + 1);
+    if (n > 0) memcpy(buf, p, (size_t)n);
     buf[n] = '\0';
     char *fim;
     double v = strtod(buf, &fim);
     int ok = fim != buf;
     while (*fim && eh_espaco(*fim)) fim++;
-    ok = ok && *fim == '\0';
+    /* tem que ter chegado ao fim de verdade: um \0 no meio do texto pararia o
+     * strtod antes ("1.5\0x" seria lido como 1.5) */
+    ok = ok && fim == buf + n;
     free(buf);
     if (!ok)
-        nyx_falha(linha, "float() não conseguiu converter \"%.*s\"", (int)n, p);
+        nyx_falha(linha, "float() não conseguiu converter \"%s\"", mostra(p, n));
     return v;
 }
 
@@ -588,7 +785,7 @@ int64_t nyx_ord(const char *p, int64_t n, int64_t linha) {
     else if ((s[0] & 0xF8) == 0xF0) { cp = s[0] & 0x07; tam = 4; }
     else nyx_falha(linha, "ord() recebeu um byte que não começa um caractere UTF-8");
     if (n != tam)
-        nyx_falha(linha, "ord() precisa de exatamente um caractere; recebeu \"%.*s\"", (int)n, p);
+        nyx_falha(linha, "ord() precisa de exatamente um caractere; recebeu \"%s\"", mostra(p, n));
     for (int64_t i = 1; i < tam; i++) {
         if ((s[i] & 0xC0) != 0x80)
             nyx_falha(linha, "ord() recebeu um texto que não é UTF-8 válido");

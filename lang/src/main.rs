@@ -144,10 +144,35 @@ fn link(ir: &str, out: &Path) {
     std::fs::write(&ll, ir).expect("não consegui gravar o IR");
     std::fs::write(&rt, RUNTIME_C).expect("não consegui gravar o runtime");
     let mut cmd = Command::new("clang");
-    cmd.args(["-O2", "-Wno-override-module", "-o"])
-        .arg(out)
-        .arg(&ll)
-        .arg(&rt);
+    cmd.args(["-O2", "-Wno-override-module"]);
+    // Proteções do executável (valem para o runtime em C; o código gerado
+    // pela Nyx já confere índices, contas e memória por conta própria):
+    // - stack-protector: detecta escrita além do fim de um vetor na pilha;
+    cmd.arg("-fstack-protector-strong");
+    if cfg!(target_os = "linux") {
+        // - clash-protection: uma pilha que cresce muito não pula a página de
+        //   guarda e cai em outra memória;
+        // - FORTIFY: memcpy, snprintf... conferem o tamanho do destino;
+        // - PIE: o programa fica num endereço sorteado a cada execução (ASLR);
+        // - relro/now: a tabela de funções do sistema fica só de leitura;
+        // - noexecstack: a pilha não pode ser executada.
+        cmd.args([
+            "-fstack-clash-protection",
+            "-D_FORTIFY_SOURCE=2",
+            "-fPIE",
+            "-pie",
+            "-Wl,-z,relro",
+            "-Wl,-z,now",
+            "-Wl,-z,noexecstack",
+        ]);
+        if cfg!(target_arch = "x86_64") {
+            // - cf-protection: marca os destinos válidos de saltos (Intel CET).
+            cmd.arg("-fcf-protection=full");
+        }
+    }
+    // No Windows, o linker já liga por padrão ASLR (DYNAMICBASE e
+    // HIGHENTROPYVA) e a pilha e os dados não executáveis (NXCOMPAT).
+    cmd.arg("-o").arg(out).arg(&ll).arg(&rt);
     // No Linux a matemática (isnan, isinf) fica numa biblioteca separada, a libm.
     // No Windows ela já faz parte da biblioteca C padrão, e "-lm" não existe.
     if !cfg!(windows) {

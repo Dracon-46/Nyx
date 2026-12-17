@@ -1,0 +1,1 @@
+erro na linha 1: o comando não pode ter o caractere \0: "echo a\x00b"

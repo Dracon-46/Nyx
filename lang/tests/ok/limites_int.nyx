@@ -1,0 +1,12 @@
+# Contas no limite do int, que cabem em 64 bits.
+menor = -9223372036854775807 - 1
+maior = 9223372036854775807
+print(menor, maior)
+print(menor // 1, menor % -1, maior % -1, menor / 1)
+print(2 ** 62, (-2) ** 63, -1 << 63, 1 << 62, menor >> 63)
+print(maior - 1 + 1, menor + maior)
+# range que chegaria além do maior int: para quando o próximo não cabe
+for i in range(9223372036854775800, maior, 5):
+    print(i)
+for i in range(-9223372036854775800, menor, -5):
+    print(i)

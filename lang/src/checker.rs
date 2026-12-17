@@ -374,6 +374,22 @@ fn returns_value(body: &[Stmt]) -> bool {
     })
 }
 
+/// O corpo tem um `break` deste laço? Os `break` de laços de dentro não contam.
+fn has_break(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match &s.kind {
+        StmtKind::Break => true,
+        StmtKind::If {
+            branches,
+            else_body,
+        } => {
+            branches.iter().any(|(_, b)| has_break(b))
+                || else_body.as_deref().is_some_and(has_break)
+        }
+        StmtKind::Match { cases, .. } => cases.iter().any(|c| has_break(&c.body)),
+        _ => false,
+    })
+}
+
 /// Tipo de um parâmetro de função concreta (sempre existe nelas).
 fn concrete(t: &Option<Type>) -> Type {
     t.clone()
@@ -456,6 +472,7 @@ impl<'a> Checker<'a> {
         let result = self.block(&f.body);
         let ctx = self.ctx.pop().unwrap();
         result?;
+        let reaches_end = !ctx.dead;
         let ret = match &f.ret {
             Some(t) => t.clone(),
             None => {
@@ -477,6 +494,18 @@ impl<'a> Checker<'a> {
                 ret
             }
         };
+        // Chegar ao fim sem return devolveria um valor zerado (para structs,
+        // listas e dicionários, um endereço nulo): isso não é permitido.
+        if reaches_end && ret != Type::Unit {
+            return Err(CompileError::new(
+                f.line,
+                f.col,
+                format!(
+                    "a função '{}' devolve {}, mas pode chegar ao fim sem return",
+                    f.name, ret
+                ),
+            ));
+        }
         self.rets[i] = Some(ret.clone());
         self.locals.insert(f.name.clone(), ctx.order);
         self.state[i] = State::Done;
@@ -597,7 +626,10 @@ impl<'a> Checker<'a> {
                 self.ctx().loop_depth -= 1;
                 let ctx = self.ctx();
                 ctx.assigned = entry.0;
-                ctx.dead = entry.1;
+                // `while true` sem break só sai com return ou exit: o que vem
+                // depois dele não roda.
+                let forever = matches!(cond.kind, ExprKind::Bool(true)) && !has_break(body);
+                ctx.dead = entry.1 || forever;
             }
             StmtKind::For { var, iter, body } => {
                 let elem = self.for_item(iter)?;
