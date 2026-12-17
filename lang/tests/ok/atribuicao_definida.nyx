@@ -1,0 +1,59 @@
+# Variáveis que recebem valor em todos os caminhos podem ser usadas depois.
+func sinal(n: int) -> str:
+    if n > 0:
+        s = "positivo"
+    elif n < 0:
+        s = "negativo"
+    else:
+        s = "zero"
+    return s
+
+print(sinal(5), sinal(-2), sinal(0))
+
+# ramo que sai com return não precisa dar valor
+func dobro_se_positivo(n: int) -> int:
+    if n < 0:
+        return 0
+    else:
+        r = n * 2
+    return r
+
+print(dobro_se_positivo(4), dobro_se_positivo(-1))
+
+# match que cobre tudo
+enum Cor:
+    Vermelho
+    Azul
+
+func nome(c: Cor) -> str:
+    match c:
+        case Cor.Vermelho:
+            n = "vermelho"
+        case Cor.Azul:
+            n = "azul"
+    return n
+
+print(nome(Cor.Azul))
+
+match 3 > 2:
+    case true:
+        b = 1
+    case false:
+        b = 2
+print(b)
+
+# dentro do laço, depois de receber valor, pode usar
+i = 0
+while i < 3:
+    x = i * 10
+    print(x)
+    i += 1
+
+# break dentro de if: o ramo sai do laço
+i = 0
+while true:
+    if i == 2:
+        fim = i
+        break
+    i += 1
+print("parou em", i)

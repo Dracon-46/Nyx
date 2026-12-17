@@ -1,0 +1,7 @@
+n = 2
+match n:
+    case 1:
+        s = "um"
+    case 2:
+        s = "dois"
+print(s)

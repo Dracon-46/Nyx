@@ -60,6 +60,12 @@ struct FnCtx {
     declared_ret: Option<Type>,
     found_rets: Vec<(Type, usize, usize)>,
     loop_depth: usize,
+    /// Variáveis que com certeza já receberam valor neste ponto, por
+    /// qualquer caminho que o programa tenha feito até aqui.
+    assigned: HashSet<String>,
+    /// Este ponto nunca é alcançado (veio depois de return, break,
+    /// continue ou exit). Aqui não há o que conferir sobre valores.
+    dead: bool,
 }
 
 struct Checker<'a> {
@@ -232,6 +238,8 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
         declared_ret: Some(Type::Unit),
         found_rets: Vec::new(),
         loop_depth: 0,
+        assigned: HashSet::new(),
+        dead: false,
     });
     c.block(&prog.main)?;
     let ctx = c.ctx.pop().unwrap();
@@ -414,8 +422,11 @@ impl<'a> Checker<'a> {
             declared_ret: f.ret.clone(),
             found_rets: Vec::new(),
             loop_depth: 0,
+            assigned: HashSet::new(),
+            dead: false,
         };
         for (name, ty) in &f.params {
+            ctx.assigned.insert(name.clone());
             ctx.vars.insert(name.clone(), concrete(ty));
             ctx.order.push((name.clone(), concrete(ty)));
         }
@@ -512,9 +523,14 @@ impl<'a> Checker<'a> {
                         ctx.order.push((name.clone(), t));
                     }
                 }
+                self.ctx().assigned.insert(name.clone());
             }
             StmtKind::Expr(e) => {
                 self.expr(e)?;
+                // exit(...) encerra o programa: o que vem depois não roda
+                if matches!(&e.kind, ExprKind::Call(n, _) if n == "exit") {
+                    self.ctx().dead = true;
+                }
             }
             StmtKind::IndexAssign {
                 target,
@@ -537,19 +553,29 @@ impl<'a> Checker<'a> {
                 branches,
                 else_body,
             } => {
+                let entry = self.flow_entry();
+                let mut outs = Vec::new();
                 for (cond, body) in branches {
                     self.expect_type(cond, Type::Bool, "a condição")?;
-                    self.block(body)?;
+                    self.flow_branch(&entry, body, &mut outs)?;
                 }
-                if let Some(b) = else_body {
-                    self.block(b)?;
+                match else_body {
+                    Some(b) => self.flow_branch(&entry, b, &mut outs)?,
+                    // sem else, um caminho passa direto, sem entrar em nenhum ramo
+                    None => outs.push(entry.0.clone()),
                 }
+                self.flow_merge(entry, outs);
             }
             StmtKind::While { cond, body } => {
                 self.expect_type(cond, Type::Bool, "a condição")?;
+                // O corpo pode rodar 0 vezes: o que ele atribui não conta depois.
+                let entry = self.flow_entry();
                 self.ctx().loop_depth += 1;
-                self.block(body)?;
+                self.flow_branch(&entry, body, &mut Vec::new())?;
                 self.ctx().loop_depth -= 1;
+                let ctx = self.ctx();
+                ctx.assigned = entry.0;
+                ctx.dead = entry.1;
             }
             StmtKind::Return(value) => {
                 let hint = self.ctx().declared_ret.clone();
@@ -570,6 +596,7 @@ impl<'a> Checker<'a> {
                     return Err(CompileError::new(s.line, s.col, msg));
                 }
                 ctx.found_rets.push((t, s.line, s.col));
+                ctx.dead = true;
             }
             StmtKind::Break | StmtKind::Continue => {
                 if self.ctx().loop_depth == 0 {
@@ -579,9 +606,54 @@ impl<'a> Checker<'a> {
                         "'break'/'continue' fora de um laço",
                     ));
                 }
+                self.ctx().dead = true;
             }
         }
         Ok(())
+    }
+
+    /// Estado no começo de um if, while ou match: quem já tem valor, e se
+    /// este ponto já era inalcançável.
+    fn flow_entry(&mut self) -> (HashSet<String>, bool) {
+        let ctx = self.ctx();
+        (ctx.assigned.clone(), ctx.dead)
+    }
+
+    /// Verifica um ramo começando do estado de entrada. Se o ramo chega ao
+    /// fim (não sai com return, break...), guarda quem tem valor no fim dele.
+    fn flow_branch(
+        &mut self,
+        entry: &(HashSet<String>, bool),
+        body: &[Stmt],
+        outs: &mut Vec<HashSet<String>>,
+    ) -> Result<(), CompileError> {
+        let ctx = self.ctx();
+        ctx.assigned = entry.0.clone();
+        ctx.dead = false;
+        self.block(body)?;
+        let ctx = self.ctx();
+        if !ctx.dead {
+            outs.push(ctx.assigned.clone());
+        }
+        Ok(())
+    }
+
+    /// Depois dos ramos: com certeza tem valor quem tem valor no fim de
+    /// todos os ramos que continuam. Se nenhum continua, o que vem depois
+    /// é inalcançável.
+    fn flow_merge(&mut self, entry: (HashSet<String>, bool), outs: Vec<HashSet<String>>) {
+        let ctx = self.ctx();
+        let mut outs = outs.into_iter();
+        match outs.next() {
+            None => {
+                ctx.assigned = entry.0;
+                ctx.dead = true;
+            }
+            Some(first) => {
+                ctx.assigned = outs.fold(first, |acc, o| &acc & &o);
+                ctx.dead = entry.1;
+            }
+        }
     }
 
     fn expect_type(&mut self, e: &Expr, want: Type, what: &str) -> Result<(), CompileError> {
@@ -616,7 +688,17 @@ impl<'a> Checker<'a> {
             ExprKind::Float(_) => Type::F64,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
-            ExprKind::Var(name) => match self.ctx().vars.get(name) {
+            ExprKind::Var(name) => match self.ctx.last().unwrap().vars.get(name) {
+                Some(_)
+                    if !self.ctx.last().unwrap().dead
+                        && !self.ctx.last().unwrap().assigned.contains(name) =>
+                {
+                    return Err(err(format!(
+                        "a variável '{}' pode não ter recebido valor aqui: ela só recebe valor \
+                         em alguns caminhos (dentro de um if, while ou match)",
+                        name
+                    )));
+                }
                 Some(t) => t.clone(),
                 None => {
                     return Err(err(format!(
@@ -1184,6 +1266,7 @@ impl<'a> Checker<'a> {
         col: usize,
     ) -> Result<(), CompileError> {
         let ctx = self.ctx();
+        ctx.assigned.insert(name.to_string());
         match ctx.vars.get(name) {
             Some(old) if old != t => Err(CompileError::new(
                 line,
@@ -1216,11 +1299,17 @@ impl<'a> Checker<'a> {
         let mut any = false;
         // casos já vistos, escritos como texto ("3", "\"a\"", "Token.Mais")
         let mut seen = HashSet::new();
+        let entry = self.flow_entry();
+        let mut outs = Vec::new();
         for case in cases {
             let err = |msg: String| Err(CompileError::new(case.line, case.col, msg));
             if any {
                 return err("este case nunca roda: o 'case _' de cima já pega tudo".into());
             }
+            // cada case começa do estado de antes do match
+            let ctx = self.ctx();
+            ctx.assigned = entry.0.clone();
+            ctx.dead = false;
             for pat in &case.pats {
                 let (pt, key) = match pat {
                     Pattern::Any => {
@@ -1277,6 +1366,10 @@ impl<'a> Checker<'a> {
                 }
             }
             self.block(&case.body)?;
+            let ctx = self.ctx();
+            if !ctx.dead {
+                outs.push(ctx.assigned.clone());
+            }
         }
         // Enum sem `case _`: todas as variantes precisam aparecer.
         if let Some(def) = enum_def
@@ -1299,6 +1392,15 @@ impl<'a> Checker<'a> {
                 ));
             }
         }
+        // Algum valor pode não entrar em nenhum case? Não, se tem `case _`,
+        // se é enum (a regra acima garante todas as variantes) ou se é bool
+        // com true e false.
+        let covers_all =
+            any || enum_def.is_some() || (seen.contains("true") && seen.contains("false"));
+        if !covers_all {
+            outs.push(entry.0.clone());
+        }
+        self.flow_merge(entry, outs);
         Ok(())
     }
 

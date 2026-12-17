@@ -46,8 +46,25 @@ altura: float = 1.75    # tipo definido por você
 - A primeira atribuição cria a variável. As seguintes só podem guardar valores
   do mesmo tipo.
 - O escopo é a função inteira (como em Python): uma variável criada dentro de um
-  `if` continua valendo depois dele.
-- Ler uma variável antes de qualquer atribuição a ela é erro de compilação.
+  `if` continua valendo depois dele, **se** recebeu valor em todos os caminhos.
+- Ler uma variável que pode não ter valor naquele ponto é erro de compilação
+  (no Python seria um erro só quando o programa rodasse):
+
+  ```nyx
+  if n > 0:
+      s = "positivo"
+  else:
+      s = "outro"
+  print(s)        # ok: s recebe valor nos dois caminhos
+
+  if n > 0:
+      t = "positivo"
+  print(t)        # erro: t pode não ter recebido valor aqui
+  ```
+
+  Ramos que saem com `return`, `break`, `continue` ou `exit()` não contam. O
+  corpo de um `while` pode rodar 0 vezes, então o que ele atribui não vale
+  depois do laço. Um `match` que cobre todos os casos vale como `if` com `else`.
 
 ## Blocos: indentação ou chaves
 
