@@ -1,0 +1,6 @@
+n = 2
+if n > 0:
+    s = "a"
+elif n < 0:
+    s = "b"
+print(s)

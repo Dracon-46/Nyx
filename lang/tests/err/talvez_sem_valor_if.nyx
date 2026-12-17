@@ -1,0 +1,4 @@
+c = true
+if c:
+    l = [1]
+print(l)
