@@ -85,6 +85,13 @@ impl Parser {
         id
     }
 
+    /// Dentro de um dicionário, as quebras de linha não separam comandos.
+    fn skip_newlines(&mut self) {
+        while self.check(&Tok::Newline) {
+            self.advance();
+        }
+    }
+
     fn skip_separators(&mut self) {
         while matches!(self.peek(), Tok::Newline | Tok::Semi) {
             self.advance();
@@ -361,6 +368,18 @@ impl Parser {
                 let elem = self.type_name()?;
                 self.expect(&Tok::RBracket, "']'")?;
                 Ok(Type::list_of(elem))
+            }
+            // dict[K, V]
+            "dict" => {
+                self.expect(
+                    &Tok::LBracket,
+                    "'[' e os tipos da chave e do valor (ex.: dict[str, int])",
+                )?;
+                let k = self.type_name()?;
+                self.expect(&Tok::Comma, "',' e o tipo do valor (ex.: dict[str, int])")?;
+                let v = self.type_name()?;
+                self.expect(&Tok::RBracket, "']'")?;
+                Ok(Type::Dict(Box::new(k), Box::new(v)))
             }
             // outro nome: uma struct; o verificador confere se ela existe
             _ => Ok(Type::Named(name)),
@@ -687,13 +706,18 @@ impl Parser {
             Tok::Le => BinOp::Le,
             Tok::Gt => BinOp::Gt,
             Tok::Ge => BinOp::Ge,
+            Tok::In => BinOp::In,
+            Tok::Not if matches!(self.peek_at(1), Tok::In) => {
+                self.advance(); // not; o `in` sai logo abaixo
+                BinOp::NotIn
+            }
             _ => return Ok(left),
         };
         let t = self.advance();
         let right = self.bitor_expr()?;
         if matches!(
             self.peek(),
-            Tok::EqEq | Tok::NotEq | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge
+            Tok::EqEq | Tok::NotEq | Tok::Lt | Tok::Le | Tok::Gt | Tok::Ge | Tok::In
         ) {
             return Err(self.err_here("comparações encadeadas não são aceitas; use 'and'"));
         }
@@ -854,6 +878,27 @@ impl Parser {
                 self.expect(&Tok::RBracket, "']' para fechar a lista")?;
                 ExprKind::List(items)
             }
+            // {chave: valor, ...}; pode ocupar várias linhas
+            Tok::LBrace => {
+                let mut pairs = Vec::new();
+                loop {
+                    self.skip_newlines();
+                    if self.check(&Tok::RBrace) {
+                        break;
+                    }
+                    let k = self.expr()?;
+                    self.expect(&Tok::Colon, "':' entre a chave e o valor")?;
+                    let v = self.expr()?;
+                    pairs.push((k, v));
+                    self.skip_newlines();
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.skip_newlines();
+                self.expect(&Tok::RBrace, "'}' para fechar o dicionário")?;
+                ExprKind::Dict(pairs)
+            }
             Tok::Ident(name) => {
                 if self.eat(&Tok::LParen) {
                     let mut args = Vec::new();
@@ -904,6 +949,7 @@ fn symbol_text(t: &Tok) -> &'static str {
         Tok::Enum => "enum",
         Tok::Match => "match",
         Tok::Case => "case",
+        Tok::In => "in",
         Tok::Return => "return",
         Tok::If => "if",
         Tok::Elif => "elif",

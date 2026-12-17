@@ -27,6 +27,7 @@ linguagem funcionar de ponta a ponta. Ela vai crescer junto com o NyxOS.
 | `bool`  | verdadeiro ou falso                 | `true`, `false`  |
 | `str`   | texto UTF-8 (veja [Textos](#textos)) | `"olá"`          |
 | `list[T]` | lista de itens do tipo T (veja [Listas](#listas)) | `[1, 2, 3]` |
+| `dict[K, V]` | chave -> valor (veja [Dicionários](#dicionários)) | `{"a": 1}` |
 | struct  | campos com nome (veja [Structs](#structs)) | `Ponto(1, 2)` |
 | enum    | uma entre várias variantes (veja [Enums e match](#enums-e-match)) | `Token.Mais` |
 
@@ -103,7 +104,7 @@ Dentro de chaves, comandos podem ser separados por quebra de linha ou `;`.
 - `and` e `or` só avaliam o lado direito quando necessário.
 
 Precedência, da mais fraca para a mais forte:
-`or`, `and`, `not`, comparações, `|`, `^`, `&`, `<< >>`, `+ -`,
+`or`, `and`, `not`, comparações (`== != < <= > >= in not in`), `|`, `^`, `&`, `<< >>`, `+ -`,
 `* / // /// %`, `-x ~x`, `**`.
 
 ## Controle de fluxo
@@ -185,6 +186,7 @@ s += "!"        # junta no fim
 - Índice fora do texto para o programa: `erro na linha 3: índice 3 fora do
   texto de tamanho 3`. Pedaços nunca dão erro: os limites são ajustados ao
   texto, como no Python.
+- `"ab" in s` diz se um texto aparece dentro do outro.
 - Juntar textos cria memória nova. Na v0, essa memória não é liberada.
 
 ## Listas
@@ -212,7 +214,33 @@ nomes: list[str] = []   # lista vazia precisa do tipo
 - `print` mostra textos dentro de listas entre aspas: `['Ana', 'Bia']`.
 - A lista cresce dobrando de capacidade, então `append` custa, na média, uma
   cópia de item só. Na v0, a memória das listas não é liberada.
+- `x in l` diz se o item está na lista (`x not in l`, o contrário).
 - Ainda não existem pedaços de lista (`l[1:3]`), `==` entre listas nem `for`.
+
+## Dicionários
+
+Um dicionário liga chaves a valores. As chaves são `int` ou `str`, e a ordem
+das chaves é a ordem em que entraram, como no Python.
+
+```nyx
+idades = {"Ana": 30, "Bia": 25}     # dict[str, int]
+idades["Ana"]                       # 30
+idades["Caio"] = 41                 # chave nova
+idades["Ana"] += 1                  # muda um valor
+"Bia" in idades                     # true   (not in: o contrário)
+idades.get("Zé", -1)                # -1     (padrão se a chave não existe)
+idades.keys()                       # ['Ana', 'Bia', 'Caio']
+idades.values()                     # [31, 25, 41]
+len(idades)                         # 3
+vazio: dict[str, int] = {}          # dicionário vazio precisa do tipo
+```
+
+- Ler uma chave que não existe para o programa:
+  `erro na linha 2: a chave "b" não existe no dicionário`.
+- Compartilhado, como as listas: `b = a` é o mesmo dicionário.
+- O literal pode ocupar várias linhas.
+- Por dentro: tabela hash com as entradas em ordem de inserção, como o
+  dicionário do Python.
 
 ## Structs
 
@@ -299,7 +327,7 @@ match t:
 | `int(x)`     | `float` → `int` (corta as casas) ou `str` → `int` (`int("42")`) |
 | `float(x)`   | `int` → `float` ou `str` → `float` (`float("2.5")`)          |
 | `str(x)`     | `int`, `float` ou `bool` → `str` (`str(42)` = `"42"`)        |
-| `len(x)`     | tamanho do texto em bytes, ou quantos itens a lista tem      |
+| `len(x)`     | tamanho do texto em bytes, ou quantos itens a lista ou o dicionário tem |
 | `ord(c)`     | código Unicode de um caractere (`ord("A")` = 65)             |
 | `chr(n)`     | caractere de um código Unicode (`chr(65)` = `"A"`)           |
 
@@ -307,7 +335,7 @@ match t:
 
 ## Fora da v0 (próximas versões)
 
-Dicionários, leitura de arquivos,
+Leitura de arquivos,
 liberação de memória, módulos, ponteiros e acesso direto
 à memória, assembly embutido, chamada de funções C (FFI), concorrência, e
 compilação sem sistema operacional por baixo (para o NyxOS).

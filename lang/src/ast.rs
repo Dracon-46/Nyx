@@ -16,6 +16,8 @@ pub enum Type {
     List(Box<Type>),
     /// Uma struct ou enum do programa, pelo nome: `Ponto`, `Token`.
     Named(String),
+    /// dict[K, V]: chaves do tipo K (int ou str), valores do tipo V.
+    Dict(Box<Type>, Box<Type>),
 }
 
 impl Type {
@@ -42,6 +44,7 @@ impl fmt::Display for Type {
             Type::Unit => write!(f, "()"),
             Type::List(e) => write!(f, "list[{}]", e),
             Type::Named(name) => write!(f, "{}", name),
+            Type::Dict(k, v) => write!(f, "dict[{}, {}]", k, v),
         }
     }
 }
@@ -69,6 +72,8 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    In,    // x in coleção
+    NotIn, // x not in coleção
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +103,8 @@ pub enum ExprKind {
     Method(Box<Expr>, String, Vec<Expr>),
     /// valor.campo, ex.: ponto.x
     Field(Box<Expr>, String),
+    /// {chave: valor, ...}
+    Dict(Vec<(Expr, Expr)>),
 }
 
 #[derive(Debug, Clone)]

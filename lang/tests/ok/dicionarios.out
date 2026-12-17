@@ -1,0 +1,15 @@
+{'Ana': 30, 'Bia': 25}
+30 2
+{'Ana': 31, 'Bia': 25, 'Caio': 41}
+true false true
+-1 25
+['Ana', 'Bia', 'Caio'] [31, 25, 41]
+1000 998001 0 true false
+{'a': 3, 'b': 2, 'c': 1}
+255 {'vermelho': [255, 0, 0], 'verde': [0, 255, 0]}
+{1: 'um', 2: 'dois'}
+{'origem': Ponto(x=5, y=0)}
+{'k': 1.5, 'j': 2.5}
+true false true true
+false true true
+97

@@ -92,7 +92,7 @@ fn is_generic(f: &FnDef) -> bool {
 const BUILTINS: [&str; 7] = ["print", "int", "float", "len", "str", "ord", "chr"];
 
 /// Nomes que uma struct não pode ter: os tipos que já existem.
-const TYPE_NAMES: [&str; 5] = ["int", "float", "bool", "str", "list"];
+const TYPE_NAMES: [&str; 6] = ["int", "float", "bool", "str", "list", "dict"];
 
 pub fn check(prog: &Program) -> Result<Checked, CompileError> {
     let mut structs = HashMap::new();
@@ -306,6 +306,19 @@ impl Types<'_> {
     fn known(&self, t: &Type, line: usize, col: usize) -> Result<(), CompileError> {
         match t {
             Type::List(e) => self.known(e, line, col),
+            Type::Dict(k, v) => {
+                if !matches!(**k, Type::I64 | Type::Str) {
+                    return Err(CompileError::new(
+                        line,
+                        col,
+                        format!(
+                            "as chaves de um dicionário precisam ser int ou str, não {}",
+                            k
+                        ),
+                    ));
+                }
+                self.known(v, line, col)
+            }
             Type::Named(name)
                 if !self.structs.contains_key(name) && !self.enums.contains_key(name) =>
             {
@@ -627,6 +640,10 @@ impl<'a> Checker<'a> {
             ExprKind::Call(name, args) => self.call(e, name, args)?,
             ExprKind::Index(value, index) => {
                 let vt = self.expr(value)?;
+                if let Type::Dict(k, v) = vt {
+                    self.dict_key(index, &k)?;
+                    return Ok(*v);
+                }
                 self.expect_type(index, Type::I64, "o índice")?;
                 match vt {
                     Type::Str => Type::Str,
@@ -635,11 +652,15 @@ impl<'a> Checker<'a> {
                         return Err(CompileError::new(
                             value.line,
                             value.col,
-                            format!("só dá para usar [ ] em textos e listas, não em {}", vt),
+                            format!(
+                                "só dá para usar [ ] em textos, listas e dicionários, não em {}",
+                                vt
+                            ),
                         ));
                     }
                 }
             }
+            ExprKind::Dict(pairs) => self.dict(e, pairs, hint)?,
             ExprKind::Slice(value, start, end) => {
                 let vt = self.expr(value)?;
                 if vt != Type::Str {
@@ -720,6 +741,9 @@ impl<'a> Checker<'a> {
     ) -> Result<Type, CompileError> {
         let err = |msg: String| CompileError::new(e.line, e.col, msg);
         let t = self.expr(obj)?;
+        if let Type::Dict(k, v) = &t {
+            return self.dict_method(e, k, v, name, args);
+        }
         let elem = match (&t, name) {
             (Type::List(elem), "append" | "pop") => (**elem).clone(),
             _ => return Err(err(format!("o tipo {} não tem o método '{}'", t, name))),
@@ -758,6 +782,10 @@ impl<'a> Checker<'a> {
         value: &Expr,
     ) -> Result<(), CompileError> {
         let tt = self.expr(target)?;
+        if let Type::Dict(k, v) = &tt {
+            self.dict_key(index, k)?;
+            return self.assign_value(v, &format!("o dicionário é {}", tt), op, value);
+        }
         let elem = match &tt {
             Type::List(elem) => (**elem).clone(),
             Type::Str => {
@@ -777,6 +805,113 @@ impl<'a> Checker<'a> {
         };
         self.expect_type(index, Type::I64, "o índice")?;
         self.assign_value(&elem, &format!("a lista é {}", tt), op, value)
+    }
+
+    /// A chave usada em d[chave] precisa ter o tipo das chaves do dicionário.
+    fn dict_key(&mut self, key: &Expr, k: &Type) -> Result<(), CompileError> {
+        let t = self.expr_with(key, Some(k))?;
+        if t != *k {
+            return Err(CompileError::new(
+                key.line,
+                key.col,
+                format!("as chaves deste dicionário são {}, mas esta é {}", k, t),
+            ));
+        }
+        Ok(())
+    }
+
+    /// {chave: valor, ...}: todas as chaves de um tipo e todos os valores de
+    /// um tipo. `{}` pega os tipos da dica.
+    fn dict(
+        &mut self,
+        e: &Expr,
+        pairs: &[(Expr, Expr)],
+        hint: Option<&Type>,
+    ) -> Result<Type, CompileError> {
+        let (kh, vh) = match hint {
+            Some(Type::Dict(k, v)) => (Some(&**k), Some(&**v)),
+            _ => (None, None),
+        };
+        let Some((k0, v0)) = pairs.first() else {
+            return match hint {
+                Some(t @ Type::Dict(..)) => Ok(t.clone()),
+                _ => Err(CompileError::new(
+                    e.line,
+                    e.col,
+                    "dicionário vazio precisa de tipo: escreva, por exemplo, d: dict[str, int] = {}",
+                )),
+            };
+        };
+        let kt = self.expr_with(k0, kh)?;
+        let vt = self.expr_with(v0, vh)?;
+        let t = Type::Dict(Box::new(kt.clone()), Box::new(vt.clone()));
+        Types {
+            structs: &self.structs,
+            enums: &self.enums,
+        }
+        .known(&t, k0.line, k0.col)?;
+        for (k, v) in &pairs[1..] {
+            for (x, want, what) in [(k, &kt, "chave"), (v, &vt, "valor")] {
+                let xt = self.expr_with(x, Some(want))?;
+                if xt != *want {
+                    return Err(CompileError::new(
+                        x.line,
+                        x.col,
+                        format!(
+                            "o dicionário começou com {} {}, mas este é {}",
+                            what, want, xt
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(t)
+    }
+
+    /// d.get(chave, padrão), d.keys(), d.values()
+    fn dict_method(
+        &mut self,
+        e: &Expr,
+        k: &Type,
+        v: &Type,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Type, CompileError> {
+        let err = |msg: String| Err(CompileError::new(e.line, e.col, msg));
+        let want = match name {
+            "get" => 2,
+            "keys" | "values" => 0,
+            _ => {
+                return err(format!(
+                    "o tipo dict[{}, {}] não tem o método '{}'",
+                    k, v, name
+                ));
+            }
+        };
+        if args.len() != want {
+            return err(format!(
+                "'{}' recebe {} argumento(s), mas recebeu {}",
+                name,
+                want,
+                args.len()
+            ));
+        }
+        match name {
+            "keys" => Ok(Type::list_of(k.clone())),
+            "values" => Ok(Type::list_of(v.clone())),
+            _ => {
+                self.dict_key(&args[0], k)?;
+                let dt = self.expr_with(&args[1], Some(v))?;
+                if dt != *v {
+                    return Err(CompileError::new(
+                        args[1].line,
+                        args[1].col,
+                        format!("o valor padrão precisa ser {}, mas é {}", v, dt),
+                    ));
+                }
+                Ok(v.clone())
+            }
+        }
     }
 
     /// O valor guardado num lugar do tipo `want` (item de lista ou campo).
@@ -853,8 +988,11 @@ impl<'a> Checker<'a> {
                 }
                 let t = self.expr(&args[0])?;
                 if name == "len" {
-                    if !matches!(t, Type::Str | Type::List(_)) {
-                        return Err(err(format!("'len' aceita str ou lista; recebeu {}", t)));
+                    if !matches!(t, Type::Str | Type::List(_) | Type::Dict(..)) {
+                        return Err(err(format!(
+                            "'len' aceita str, lista ou dicionário; recebeu {}",
+                            t
+                        )));
                     }
                     return Ok(Type::I64);
                 }
@@ -1205,6 +1343,26 @@ fn binary_type(op: BinOp, lt: Type, rt: Type) -> Result<Type, String> {
             }
             Type::Bool
         }
+        // x in coleção: chave de dicionário, item de lista ou pedaço de texto
+        In | NotIn => {
+            let ok = match &rt {
+                Type::Dict(k, _) => lt == **k,
+                Type::List(e) => {
+                    lt == **e && matches!(lt, Type::I64 | Type::F64 | Type::Bool | Type::Str)
+                }
+                Type::Str => lt == Type::Str,
+                _ => {
+                    return Err(format!(
+                        "'in' funciona com listas, textos e dicionários; não com {}",
+                        rt
+                    ));
+                }
+            };
+            if !ok {
+                return Err(format!("'in' não dá para procurar {} em {}", lt, rt));
+            }
+            Type::Bool
+        }
         Eq | Ne => {
             if lt != rt || !matches!(lt, Type::I64 | Type::F64 | Type::Bool | Type::Str) {
                 return Err(mismatch(lt, rt, "comparação"));
@@ -1289,6 +1447,12 @@ fn renumber_expr(e: &mut Expr, next: &mut usize) {
         ExprKind::Index(value, index) => {
             renumber_expr(value, next);
             renumber_expr(index, next);
+        }
+        ExprKind::Dict(pairs) => {
+            for (k, v) in pairs {
+                renumber_expr(k, next);
+                renumber_expr(v, next);
+            }
         }
         ExprKind::Slice(value, start, end) => {
             renumber_expr(value, next);

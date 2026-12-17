@@ -1,0 +1,70 @@
+# Dicionários: chave -> valor, na ordem em que as chaves entraram.
+idades = {"Ana": 30, "Bia": 25}
+print(idades)
+print(idades["Ana"], len(idades))
+
+idades["Caio"] = 41
+idades["Ana"] += 1
+print(idades)
+
+print("Bia" in idades, "Zé" in idades, "Zé" not in idades)
+print(idades.get("Zé", -1), idades.get("Bia", -1))
+print(idades.keys(), idades.values())
+
+# vazio com tipo; chaves int
+quadrados: dict[int, int] = {}
+i = 0
+while i < 1000:
+    quadrados[i] = i * i
+    i += 1
+print(len(quadrados), quadrados[999], quadrados[0], 500 in quadrados, 1000 in quadrados)
+
+# contar palavras
+texto = "a b a c b a"
+contagem: dict[str, int] = {}
+i = 0
+while i < len(texto):
+    c = texto[i]
+    if c != " ":
+        contagem[c] = contagem.get(c, 0) + 1
+    i += 1
+print(contagem)
+
+# valores de vários tipos, em várias linhas
+cores = {
+    "vermelho": [255, 0, 0],
+    "verde": [0, 255, 0],
+}
+print(cores["verde"][1], cores)
+nomes = {1: "um", 2: "dois"}
+print(nomes)
+
+struct Ponto:
+    x: int
+    y: int
+
+pontos = {"origem": Ponto(0, 0)}
+pontos["origem"].x = 5
+print(pontos)
+
+# compartilhado, como as listas
+a = {"k": 1.5}
+b = a
+b["j"] = 2.5
+print(a)
+
+# in em listas e textos
+print(3 in [1, 2, 3], 4 in [1, 2, 3], "b" in ["a", "b"], 2.5 not in [1.0])
+print("rap" in "Nyx rápida", "ráp" in "Nyx rápida", "" in "x")
+
+# dicionário como parâmetro
+func soma_valores(d: dict[str, int]) -> int:
+    vs = d.values()
+    total = 0
+    i = 0
+    while i < len(vs):
+        total += vs[i]
+        i += 1
+    return total
+
+print(soma_valores(idades))
