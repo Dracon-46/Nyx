@@ -139,6 +139,7 @@ const TBAA: &str = "
 !9004 = !{!9013, !9013, i64 0}
 !9005 = !{!9014, !9014, i64 0}
 !9100 = !{}
+!9101 = !{i8 0, i8 2}
 ";
 
 const RUNTIME_DECLS: &str = "
@@ -177,6 +178,7 @@ declare void @nyx_erro_float_int(double, i64) noreturn cold nounwind memory(none
 ; inteiro (24 bytes): o LLVM pode ler o tamanho delas antes de um laço.
 declare noalias nonnull align 8 dereferenceable(24) ptr @nyx_list_new(i64, i64)
 declare void @nyx_list_grow(ptr, i64) cold
+declare zeroext i1 @nyx_list_reserva(ptr, i64, i64)
 declare void @nyx_print_abre()
 declare void @nyx_print_fecha()
 declare void @nyx_print_virgula()
@@ -967,6 +969,32 @@ impl<'a> Gen<'a> {
         format!("%t{}", self.tmp)
     }
 
+    /// Lê um item de lista. Um bool ocupa um byte (0 ou 1) e é lido como i8:
+    /// assim o LLVM trata a lista como bytes comuns (memset, vetores).
+    fn carrega_item(&mut self, dst: &str, lt: &str, p: &str) {
+        if lt == "i1" {
+            let b = self.new_tmp();
+            self.emit(&format!(
+                "{} = load i8, ptr {}{}, !range !9101",
+                b, p, TB_ITEM
+            ));
+            self.emit(&format!("{} = trunc nuw i8 {} to i1", dst, b));
+        } else {
+            self.emit(&format!("{} = load {}, ptr {}{}", dst, lt, p, TB_ITEM));
+        }
+    }
+
+    /// Grava um item de lista (bool como o byte 0 ou 1, veja carrega_item).
+    fn guarda_item(&mut self, lt: &str, v: &str, p: &str) {
+        if lt == "i1" {
+            let b = self.new_tmp();
+            self.emit(&format!("{} = zext i1 {} to i8", b, v));
+            self.emit(&format!("store i8 {}, ptr {}{}", b, p, TB_ITEM));
+        } else {
+            self.emit(&format!("store {} {}, ptr {}{}", lt, v, p, TB_ITEM));
+        }
+    }
+
     fn new_label(&mut self, hint: &str) -> String {
         self.label += 1;
         format!("{}{}", hint, self.label)
@@ -1186,22 +1214,17 @@ impl<'a> Gen<'a> {
                 self.start_block(&end);
             }
             StmtKind::While { cond, body } => {
-                let test = self.new_label("while");
-                let body_l = self.new_label("body");
-                let end = self.new_label("endwhile");
-                self.branch_to(&test);
-                self.start_block(&test);
-                let c = self.expr(cond);
-                self.terminate(&format!(
-                    "br i1 {}, label %{}, label %{}",
-                    c.op, body_l, end
-                ));
-                self.start_block(&body_l);
-                self.loops.push((test.clone(), end.clone()));
-                self.block(body);
-                self.loops.pop();
-                self.branch_to(&test);
-                self.start_block(&end);
+                let vars = &self.vars;
+                let tipo = |n: &str| vars.get(n).map(|(_, t)| t.clone());
+                let contador = rapido::contador_while(cond, body, &tipo);
+                if self.rapido.is_none()
+                    && let Some(w) = contador
+                    && let Some(plano) = self.planeja(&w.var, &body[..body.len() - 1], false)
+                {
+                    self.while_rapido(cond, body, &w, plano);
+                } else {
+                    self.while_normal(cond, body);
+                }
             }
             StmtKind::Return(value) => {
                 if self.is_main {
@@ -1328,13 +1351,7 @@ impl<'a> Gen<'a> {
                 // item de lista: calcula o endereço e lê o valor de lá
                 let slot = self.slot_lista(value, index, &ty, e.line);
                 let t = self.new_tmp();
-                self.emit(&format!(
-                    "{} = load {}, ptr {}{}",
-                    t,
-                    llty(&ty),
-                    slot,
-                    TB_ITEM
-                ));
+                self.carrega_item(&t, llty(&ty), &slot);
                 Val { op: t, ty }
             }
             ExprKind::Index(value, index) => {
@@ -1536,10 +1553,10 @@ impl<'a> Gen<'a> {
         if let Some((a, b, _)) = &range
             && matches!(&iter.kind, ExprKind::Call(_, args) if args.len() <= 2)
             && self.rapido.is_none()
-            && let Some(plano) = self.planeja(var, body)
+            && let Some(plano) = self.planeja(var, body, true)
         {
             let (a, b) = (a.clone(), b.clone());
-            let (ok, listas) = self.confere_rapido(&plano, &a, &b);
+            let (ok, listas) = self.confere_rapido(&plano, &a, &b, None, Vec::new());
             let rapido_l = self.new_label("laco_rapido");
             let lento_l = self.new_label("laco_lento");
             let fim = self.new_label("fim_laco");
@@ -1662,7 +1679,7 @@ impl<'a> Gen<'a> {
                             "{} = getelementptr {}, ptr {}, i64 {}",
                             p, lt, dados, i
                         ));
-                        self.emit(&format!("{} = load {}, ptr {}{}", x, lt, p, TB_ITEM));
+                        self.carrega_item(&x, lt, &p);
                     }
                 }
                 x
@@ -1704,23 +1721,122 @@ impl<'a> Gen<'a> {
         self.start_block(&end);
     }
 
-    fn planeja(&self, var: &str, body: &[Stmt]) -> Option<Plano> {
+    /// while comum: confere a condição antes de cada volta.
+    fn while_normal(&mut self, cond: &Expr, body: &[Stmt]) {
+        let test = self.new_label("while");
+        let body_l = self.new_label("body");
+        let end = self.new_label("endwhile");
+        self.branch_to(&test);
+        self.start_block(&test);
+        let c = self.expr(cond);
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            c.op, body_l, end
+        ));
+        self.start_block(&body_l);
+        self.loops.push((test.clone(), end.clone()));
+        self.block(body);
+        self.loops.pop();
+        self.branch_to(&test);
+        self.start_block(&end);
+    }
+
+    /// while que é um contador (veja rapido::contador_while): `fim` e `passo`
+    /// são calculados uma vez; se o contador fica em [0, 2^31) e o passo em
+    /// [1, 2^31], roda a cópia rápida, sem conferir o `v += passo` nem o que o
+    /// plano provou. Senão, o while comum. No fim, v tem o mesmo valor que
+    /// teria no while comum: o primeiro que não passou na condição (ou o da
+    /// volta em que um break saiu).
+    fn while_rapido(
+        &mut self,
+        cond: &Expr,
+        body: &[Stmt],
+        w: &rapido::ContadorWhile,
+        plano: Plano,
+    ) {
+        let slot = self.vars[&w.var].0.clone();
+        let a = self.new_tmp();
+        self.emit(&format!("{} = load i64, ptr {}", a, slot));
+        let (e, eok) = self.expr_seguro(&w.fim);
+        let (s, sok) = self.expr_seguro(&w.passo);
+        // v <= fim é o mesmo que v < fim + 1 (se fim + 1 der a volta, b fica
+        // negativo e a conferência a < b dá falso)
+        let b = if w.menor_igual {
+            let t = self.new_tmp();
+            self.emit(&format!("{} = add i64 {}, 1", t, e));
+            t
+        } else {
+            e
+        };
+        let (ok, listas) = self.confere_rapido(&plano, &a, &b, Some(&s), vec![eok, sok]);
+        let rapido_l = self.new_label("while_rapido");
+        let lento_l = self.new_label("while_lento");
+        let fim = self.new_label("fim_while");
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            ok, rapido_l, lento_l
+        ));
+        self.start_block(&rapido_l);
+        self.rapido = Some(Rapido {
+            var: w.var.clone(),
+            plano,
+            listas,
+        });
+        let test = self.new_label("wr_teste");
+        let corpo = self.new_label("wr_corpo");
+        let passo = self.new_label("wr_passo");
+        let sai = self.new_label("wr_sai");
+        let (i, i2, c) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
+        let pre = self.cur_block.clone();
+        self.terminate(&format!("br label %{}", test));
+        self.start_block(&test);
+        self.emit(&format!(
+            "{} = phi i64 [ {}, %{} ], [ {}, %{} ]",
+            i, a, pre, i2, passo
+        ));
+        self.emit(&format!("{} = icmp slt i64 {}, {}", c, i, b));
+        self.terminate(&format!("br i1 {}, label %{}, label %{}", c, corpo, sai));
+        self.start_block(&corpo);
+        self.emit(&format!("store i64 {}, ptr {}", i, slot));
+        // break sai direto para o fim: v já tem o valor desta volta
+        self.loops.push((passo.clone(), fim.clone()));
+        self.block(&body[..body.len() - 1]);
+        self.loops.pop();
+        self.branch_to(&passo);
+        self.start_block(&passo);
+        // i < b <= 2^31 e passo <= 2^31: i + passo cabe
+        self.emit(&format!("{} = add nsw i64 {}, {}", i2, i, s));
+        self.terminate(&format!("br label %{}", test));
+        self.start_block(&sai);
+        self.emit(&format!("store i64 {}, ptr {}", i, slot));
+        self.rapido = None;
+        self.branch_to(&fim);
+        self.start_block(&lento_l);
+        self.while_normal(cond, body);
+        self.branch_to(&fim);
+        self.start_block(&fim);
+    }
+
+    fn planeja(&self, var: &str, body: &[Stmt], exige_ganho: bool) -> Option<Plano> {
         let vars = &self.vars;
         let tipo = |n: &str| vars.get(n).map(|(_, t)| t.clone());
-        rapido::planeja(var, body, self.checked, &self.pure, &tipo)
+        rapido::planeja(var, body, self.checked, &self.pure, &tipo, exige_ganho)
     }
 
     /// A conferência antes do laço rápido: um i1 que diz se a cópia rápida
     /// pode ser usada, e, por acesso a lista, o endereço dos itens e a base
     /// do índice. Nada aqui para o programa: uma conta que estoura só faz a
     /// conferência dar falso (e o laço normal mostra o erro, se chegar nele).
+    /// O contador vai de `a` até antes de `b`, de `passo` em `passo` (None: de
+    /// 1 em 1). `conds` traz conferências que quem chama já fez.
     fn confere_rapido(
         &mut self,
         plano: &Plano,
         a: &str,
         b: &str,
+        passo: Option<&str>,
+        mut conds: Vec<String>,
     ) -> (String, HashMap<String, (String, Option<String>)>) {
-        let mut conds = Vec::new();
         // tem volta, e o contador fica em [0, 2^31)
         for c in [
             format!("icmp slt i64 {}, {}", a, b),
@@ -1731,9 +1847,47 @@ impl<'a> Gen<'a> {
             self.emit(&format!("{} = {}", t, c));
             conds.push(t);
         }
-        // último valor do contador
-        let ult = self.new_tmp();
-        self.emit(&format!("{} = sub i64 {}, 1", ult, b));
+        // Último valor do contador e número de voltas. Com passo, o passo
+        // fica em [1, 2^31]; enquanto isso não está conferido, as contas usam
+        // 1 no lugar dele (só para não dividir por 0: o resultado nem é usado,
+        // porque a conferência já deu falso).
+        let ult_b = self.new_tmp();
+        self.emit(&format!("{} = sub i64 {}, 1", ult_b, b));
+        let (ult, voltas) = match passo {
+            None => {
+                let t = self.new_tmp();
+                self.emit(&format!("{} = sub i64 {}, {}", t, b, a));
+                (ult_b, t)
+            }
+            Some(s) => {
+                let (c1, c2) = (self.new_tmp(), self.new_tmp());
+                self.emit(&format!("{} = icmp sge i64 {}, 1", c1, s));
+                self.emit(&format!(
+                    "{} = icmp sle i64 {}, {}",
+                    c2,
+                    s,
+                    rapido::CONTADOR_MAX + 1
+                ));
+                conds.push(c1.clone());
+                conds.push(c2);
+                let (s1, d, r, ult) = (
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                );
+                self.emit(&format!("{} = select i1 {}, i64 {}, i64 1", s1, c1, s));
+                // último = (b-1) - ((b-1-a) % passo)
+                self.emit(&format!("{} = sub i64 {}, {}", d, ult_b, a));
+                self.emit(&format!("{} = urem i64 {}, {}", r, d, s1));
+                self.emit(&format!("{} = sub i64 {}, {}", ult, ult_b, r));
+                // voltas = (b - a + passo - 1) / passo = (b-1-a + passo) / passo
+                let (e1, v) = (self.new_tmp(), self.new_tmp());
+                self.emit(&format!("{} = add i64 {}, {}", e1, d, s1));
+                self.emit(&format!("{} = udiv i64 {}, {}", v, e1, s1));
+                (ult, v)
+            }
+        };
         // cabeçalho de cada lista, lido uma vez: o laço não muda nenhum
         let mut cabecalhos: HashMap<String, (String, String)> = HashMap::new();
         let mut listas = HashMap::new();
@@ -1808,9 +1962,8 @@ impl<'a> Gen<'a> {
         // acumuladores: valor inicial + voltas * (menor/maior soma por volta)
         // cabe no int. Conta em 128 bits, onde nada disso estoura.
         if !plano.acumula.is_empty() {
-            let (t, tw) = (self.new_tmp(), self.new_tmp());
-            self.emit(&format!("{} = sub i64 {}, {}", t, b, a));
-            self.emit(&format!("{} = sext i64 {} to i128", tw, t));
+            let tw = self.new_tmp();
+            self.emit(&format!("{} = sext i64 {} to i128", tw, voltas));
             for (nome, lo, hi) in &plano.acumula {
                 let slot = self.vars[nome].0.clone();
                 let (x0, xw) = (self.new_tmp(), self.new_tmp());
@@ -1831,7 +1984,48 @@ impl<'a> Gen<'a> {
             self.emit(&format!("{} = and i1 {}, {}", t, ok, c));
             ok = t;
         }
-        (ok, listas)
+        // Reservas: só quando todo o resto deu certo (antes disso, voltas
+        // pode ser um número qualquer). Pedir o espaço não muda nada que o
+        // programa veja: a lista só fica com mais capacidade.
+        if plano.reservas.is_empty() {
+            return (ok, listas);
+        }
+        let reserva_l = self.new_label("reserva");
+        let junta = self.new_label("reserva_fim");
+        let pre = self.cur_block.clone();
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            ok, reserva_l, junta
+        ));
+        self.start_block(&reserva_l);
+        let mut r_ok = "true".to_string();
+        for (l, k) in &plano.reservas {
+            let (slot, ty) = self.vars[l].clone();
+            let size = item_size(ty.elem().unwrap());
+            let (lp, extra, r, t) = (
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+            );
+            self.emit(&format!("{} = load ptr, ptr {}", lp, slot));
+            self.emit(&format!("{} = mul i64 {}, {}", extra, voltas, k));
+            self.emit(&format!(
+                "{} = call zeroext i1 @nyx_list_reserva(ptr {}, i64 {}, i64 {})",
+                r, lp, size, extra
+            ));
+            self.emit(&format!("{} = and i1 {}, {}", t, r_ok, r));
+            r_ok = t;
+        }
+        let fim_res = self.cur_block.clone();
+        self.terminate(&format!("br label %{}", junta));
+        self.start_block(&junta);
+        let f = self.new_tmp();
+        self.emit(&format!(
+            "{} = phi i1 [ false, %{} ], [ {}, %{} ]",
+            f, pre, r_ok, fim_res
+        ));
+        (f, listas)
     }
 
     /// Calcula uma conta de rapido::invariante sem parar o programa se ela
@@ -1966,6 +2160,15 @@ impl<'a> Gen<'a> {
         };
         let (nome, sim) = atrib(corpo)?;
         if self.vars.get(nome).map(|v| &v.1) != Some(&Type::I64) {
+            return None;
+        }
+        // Acumulador do laço rápido: a soma já foi provada antes do laço e
+        // sai sem conferência; o LLVM mesmo troca o desvio por select.
+        if self
+            .rapido
+            .as_ref()
+            .is_some_and(|r| r.plano.acumulador(nome))
+        {
             return None;
         }
         let nao = match else_body {
@@ -2280,7 +2483,7 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr {}, ptr {}, i64 {}",
                     p, lt, dados, k
                 ));
-                self.emit(&format!("store {} {}, ptr {}{}", lt, v.op, p, TB_ITEM));
+                self.guarda_item(lt, &v.op, &p);
             }
         }
         Val { op: l, ty }
@@ -2298,11 +2501,42 @@ impl<'a> Gen<'a> {
         let slot = self.new_tmp();
         if name == "append" {
             let v = self.expr(&args[0]);
+            // Na cópia rápida, com espaço reservado antes do laço: só grava.
+            if let ExprKind::Var(nome) = &obj.kind
+                && self
+                    .rapido
+                    .as_ref()
+                    .is_some_and(|r| r.plano.reservas.iter().any(|(l, _)| l == nome))
+            {
+                let (pn, n, n1, dados) = (
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                );
+                self.emit(&format!(
+                    "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
+                    pn, l.op
+                ));
+                self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM));
+                self.emit(&format!("{} = add nsw i64 {}, 1", n1, n));
+                self.emit(&format!("store i64 {}, ptr {}{}", n1, pn, TB_TAM));
+                self.emit(&format!("{} = load ptr, ptr {}{}", dados, l.op, TB_DADOS));
+                self.emit(&format!(
+                    "{} = getelementptr inbounds {}, ptr {}, i64 {}",
+                    slot, lt, dados, n
+                ));
+                self.guarda_item(lt, &v.op, &slot);
+                return Val {
+                    op: String::new(),
+                    ty,
+                };
+            }
             self.emit(&format!(
                 "{} = call ptr @nyx_list_push(ptr {}, i64 {})",
                 slot, l.op, size
             ));
-            self.emit(&format!("store {} {}, ptr {}{}", lt, v.op, slot, TB_ITEM));
+            self.guarda_item(lt, &v.op, &slot);
             return Val {
                 op: String::new(),
                 ty,
@@ -2314,7 +2548,7 @@ impl<'a> Gen<'a> {
             slot, l.op, size, line
         ));
         let t = self.new_tmp();
-        self.emit(&format!("{} = load {}, ptr {}{}", t, lt, slot, TB_ITEM));
+        self.carrega_item(&t, lt, &slot);
         Val { op: t, ty }
     }
 
@@ -2337,27 +2571,27 @@ impl<'a> Gen<'a> {
             None => {
                 let v = self.expr(value);
                 let slot = self.slot_lista(target, index, &elem, line);
-                self.emit(&format!("store {} {}, ptr {}{}", lt, v.op, slot, TB_ITEM));
+                self.guarda_item(lt, &v.op, &slot);
                 return;
             }
             Some(op) => {
                 if let Some(slot) = self.slot_rapido(target, index, &elem) {
                     let old = self.new_tmp();
-                    self.emit(&format!("{} = load {}, ptr {}{}", old, lt, slot, TB_ITEM));
+                    self.carrega_item(&old, lt, &slot);
                     let old = Val {
                         op: old,
                         ty: elem.clone(),
                     };
                     let v = self.expr(value);
                     let new = self.binary_vals(op, old, v, elem.clone(), line);
-                    self.emit(&format!("store {} {}, ptr {}{}", lt, new.op, slot, TB_ITEM));
+                    self.guarda_item(lt, &new.op, &slot);
                     return;
                 }
                 let l = self.expr(target);
                 let i = self.expr(index);
                 let slot = self.list_slot(&l.op, &i.op, &elem, line);
                 let old = self.new_tmp();
-                self.emit(&format!("{} = load {}, ptr {}{}", old, lt, slot, TB_ITEM));
+                self.carrega_item(&old, lt, &slot);
                 let old = Val {
                     op: old,
                     ty: elem.clone(),
@@ -2370,10 +2604,7 @@ impl<'a> Gen<'a> {
                 (self.list_slot(&l.op, &i.op, &elem, line), new)
             }
         };
-        self.emit(&format!(
-            "store {} {}, ptr {}{}",
-            lt, new.1.op, new.0, TB_ITEM
-        ));
+        self.guarda_item(lt, &new.1.op, &new.0);
     }
 
     /// Chama a função `nyx_dict_{f}_int` ou `_str` do runtime (f é put, find
@@ -2517,7 +2748,7 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr {}, ptr {}, i64 {}",
                     p, lt, dados, i
                 ));
-                self.emit(&format!("{} = load {}, ptr {}{}", item, lt, p, TB_ITEM));
+                self.carrega_item(&item, lt, &p);
                 let item = Val { op: item, ty: elem };
                 let igual = self.binary_vals(BinOp::Eq, item, x.clone(), Type::Bool, 0);
                 let corpo_fim = self.cur_block.clone();
@@ -2754,7 +2985,7 @@ impl<'a> Gen<'a> {
         self.terminate("br label %item");
         self.start_block("item");
         self.emit(&format!("%p = getelementptr {}, ptr %dados, i64 %i", lt));
-        self.emit(&format!("%v = load {}, ptr %p{}", lt, TB_ITEM));
+        self.carrega_item("%v", lt, "%p");
         let v = Val {
             op: "%v".into(),
             ty: elem,

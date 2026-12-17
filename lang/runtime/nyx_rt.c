@@ -33,6 +33,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -212,6 +213,24 @@ void nyx_list_grow(NyxList *l, int64_t tam_item) {
     if (!dados) memoria_esgotada();
     l->dados = dados;
     l->capacidade = nova;
+}
+
+/* Antes de um laço que faz `extra` appends: garante espaço para todos eles.
+ * Devolve 1 se conseguiu; 0 se não (aí o laço normal roda, e cada append
+ * cresce a lista como sempre, parando com o erro de memória se for o caso).
+ * Cresce para o dobro, ou direto para o que precisa se for mais que isso. */
+bool nyx_list_reserva(NyxList *l, int64_t tam_item, int64_t extra) {
+    if (extra < 0 || l->tamanho > INT64_MAX - extra) return false;
+    int64_t precisa = l->tamanho + extra;
+    if (precisa <= l->capacidade) return true;
+    int64_t nova = l->capacidade > INT64_MAX / 2 ? INT64_MAX : l->capacidade * 2;
+    if (nova < precisa) nova = precisa;
+    if (tam_item > 0 && nova > INT64_MAX / tam_item) return false;
+    char *dados = realloc(l->dados, (size_t)(nova * tam_item));
+    if (!dados) return false;
+    l->dados = dados;
+    l->capacidade = nova;
+    return true;
 }
 
 /* ---------- dicionários ---------- */
