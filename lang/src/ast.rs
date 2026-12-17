@@ -236,5 +236,8 @@ pub struct Program {
     pub enums: Vec<EnumDef>,
     pub fns: Vec<FnDef>,
     pub main: Vec<Stmt>,
+    /// `import nome` deste arquivo: (nome, linha, coluna). O carregador junta
+    /// os arquivos; depois disso a lista não é mais usada.
+    pub imports: Vec<(String, usize, usize)>,
     pub expr_count: usize,
 }

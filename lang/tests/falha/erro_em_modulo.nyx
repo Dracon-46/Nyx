@@ -1,0 +1,2 @@
+import modulos.lista
+print(terceiro([1, 2]))

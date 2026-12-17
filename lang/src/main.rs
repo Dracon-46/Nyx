@@ -10,6 +10,7 @@ mod checker;
 mod codegen;
 mod error;
 mod lexer;
+mod loader;
 mod parser;
 
 use std::path::{Path, PathBuf};
@@ -24,22 +25,20 @@ fn usage() -> ! {
     exit(2);
 }
 
-/// Etapas 1 a 4: leitor -> parser -> verificador -> gerador.
+/// Etapas 1 a 4: leitor e parser (de cada arquivo, no carregador) ->
+/// verificador -> gerador.
 fn compile_to_ir(path: &str) -> String {
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("erro: não consegui ler '{}': {}", path, e);
+    let (sources, prog) = match loader::load(Path::new(path)) {
+        Ok(x) => x,
+        Err(msg) => {
+            eprint!("{}", msg);
             exit(1);
         }
     };
-    let result = lexer::lex(&src)
-        .and_then(parser::parse)
-        .and_then(|prog| checker::check(&prog).map(|c| (prog, c)));
-    match result {
-        Ok((prog, checked)) => codegen::generate(&prog, &checked),
+    match checker::check(&prog) {
+        Ok(checked) => codegen::generate(&prog, &checked, &sources.names()),
         Err(e) => {
-            eprint!("{}", e.render(path, &src));
+            eprint!("{}", sources.render(&e));
             exit(1);
         }
     }

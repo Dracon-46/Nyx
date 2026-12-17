@@ -50,10 +50,23 @@ typedef struct {
 /* ---------- erros em tempo de execução ---------- */
 
 /* Mostra "erro na linha L: mensagem" e encerra o programa com código 1. */
+/* Igual a LINES_PER_FILE em loader.rs. */
+#define NYX_LINHAS_POR_ARQUIVO 1000000
+
+/* Nomes dos arquivos do programa, definidos pelo código gerado. */
+extern const char *const nyx_arquivos[];
+
 _Noreturn static void nyx_falha(int64_t linha, const char *fmt, ...) {
     va_list args;
     fflush(stdout);
-    fprintf(stderr, "erro na linha %lld: ", (long long)linha);
+    /* Linhas de arquivos importados vêm somadas a k * NYX_LINHAS_POR_ARQUIVO,
+     * em que k é o número do arquivo (veja loader.rs). */
+    int64_t k = linha / NYX_LINHAS_POR_ARQUIVO;
+    if (k == 0)
+        fprintf(stderr, "erro na linha %lld: ", (long long)linha);
+    else
+        fprintf(stderr, "erro em %s, linha %lld: ", nyx_arquivos[k],
+                (long long)(linha % NYX_LINHAS_POR_ARQUIVO));
     va_start(args, fmt);
     vfprintf(stderr, fmt, args);
     va_end(args);
