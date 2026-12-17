@@ -89,8 +89,19 @@ _Noreturn static void nyx_falha(int64_t linha, const char *fmt, ...) {
  * caracteres de controle escritos com barra. Assim um texto vindo de fora (um
  * arquivo, um argumento) não consegue mandar comandos para o terminal
  * (sequências de escape) nem esconder ou falsificar a mensagem. */
+/* Escreve o byte c como \xNN em buf a partir de j; devolve o novo j. */
+static size_t hex(char *buf, size_t j, unsigned char c) {
+    static const char dig[] = "0123456789abcdef";
+    buf[j++] = '\\';
+    buf[j++] = 'x';
+    buf[j++] = dig[c >> 4];
+    buf[j++] = dig[c & 15];
+    return j;
+}
+
 static const char *mostra(const char *p, int64_t n) {
-    static char buf[80 * 8 + 8];
+    /* pior caso: 80 bytes de controle, 4 caracteres cada, mais "..." e \0 */
+    static char buf[80 * 4 + 4];
     int64_t limite = n > 80 ? 80 : n;
     size_t j = 0;
     for (int64_t i = 0; i < limite; i++) {
@@ -110,10 +121,10 @@ static const char *mostra(const char *p, int64_t n) {
             buf[j++] = '\\';
             buf[j++] = (char)c;
         } else if (c < 0x20 || c == 0x7F) {
-            j += (size_t)snprintf(buf + j, sizeof buf - j, "\\x%02x", c);
+            j = hex(buf, j, c);
         } else if (c1) {
-            j += (size_t)snprintf(buf + j, sizeof buf - j, "\\xc2\\x%02x", (unsigned char)p[i + 1]);
-            i++;
+            j = hex(buf, j, c);
+            j = hex(buf, j, (unsigned char)p[++i]);
         } else {
             buf[j++] = (char)c;
         }
@@ -206,22 +217,36 @@ void nyx_list_grow(NyxList *l, int64_t tam_item) {
 
 /* ---------- dicionários ---------- */
 
-/* O código gerado lê `tamanho` direto (primeiro campo), para len(d). */
+/* Como o dicionário fica na memória (pensado para ler o mínimo de bytes):
+ *
+ * - `entradas`: chave e valor lado a lado, na ordem de inserção. A chave usa
+ *   8 bytes (int) ou 16 (str); o valor vem logo depois. Um dict[int, int]
+ *   gasta 16 bytes por chave.
+ * - `lugares`: a tabela de busca, com 2^bits lugares de 8 bytes. Lugar vazio
+ *   é 0; ocupado guarda (marca << 32) | (posição da entrada + 1). A marca são
+ *   os 32 bits de cima do hash da chave.
+ *
+ * Uma busca começa no lugar dado pelos bits de cima do hash e anda para o
+ * lado até achar a chave ou um lugar vazio. Um lugar com marca diferente é
+ * pulado sem ler a entrada (que fica em outra parte da memória), então a
+ * busca quase sempre lê só uma linha de cache da tabela e uma da entrada.
+ * Ao crescer, a posição nova sai da própria marca: nenhum hash é refeito.
+ *
+ * O código gerado lê `tamanho` direto (primeiro campo), para len(d). */
 typedef struct {
     int64_t tamanho;     /* quantas chaves */
     int64_t chave_texto; /* 1: chaves str; 0: chaves int */
+    int64_t tam_chave;   /* 8 (int) ou 16 (str); o valor começa aqui */
     int64_t tam_valor;   /* bytes de cada valor */
-    int64_t tam_entrada; /* bytes de cada entrada: chave, hash e valor */
+    int64_t tam_entrada; /* chave + valor, arredondado para múltiplo de 8 */
     int64_t cap;         /* quantas entradas cabem em `entradas` */
     char *entradas;
-    int64_t *indices; /* posição da entrada, ou -1 (vazio) */
-    int64_t mascara;  /* tamanho de `indices` menos 1 (potência de 2) */
+    uint64_t *lugares;
+    int64_t bits; /* a tabela tem 2^bits lugares (de 4 a 32) */
 } NyxDict;
 
-/* Cada entrada: a chave (16 bytes: um int ou um texto), o hash e o valor. */
-#define D_CHAVE 0
-#define D_HASH 16
-#define D_VALOR 24
+/* Com 32 bits de marca, a tabela vai até 2^32 lugares; cheia até 2/3. */
+#define D_MAX_CHAVES 2000000000
 
 /* Chave secreta dos hashes, sorteada no começo de cada execução (nyx_init).
  * Sem ela, quem escolhe as chaves de um dicionário (lidas de um arquivo ou
@@ -304,118 +329,164 @@ static void sorteia_chaves(void) {
 
 static char *entrada(NyxDict *d, int64_t i) { return d->entradas + i * d->tam_entrada; }
 
+static uint64_t *tabela_vazia(int64_t bits) {
+    size_t n = bytes((int64_t)1 << bits, (int64_t)sizeof(uint64_t));
+    uint64_t *t = calloc(n, 1); /* 0 = lugar vazio */
+    if (!t) memoria_esgotada();
+    return t;
+}
+
 NyxDict *nyx_dict_new(int64_t chave_texto, int64_t tam_valor) {
     NyxDict *d = aloca(sizeof(NyxDict));
     d->tamanho = 0;
     d->chave_texto = chave_texto;
+    d->tam_chave = chave_texto ? (int64_t)sizeof(NyxStr) : 8;
     d->tam_valor = tam_valor;
-    d->tam_entrada = D_VALOR + ((tam_valor + 7) / 8) * 8;
+    d->tam_entrada = d->tam_chave + ((tam_valor + 7) / 8) * 8;
     d->cap = 8;
     d->entradas = aloca(bytes(d->cap, d->tam_entrada));
-    d->mascara = 15;
-    d->indices = aloca(16 * sizeof(int64_t));
-    memset(d->indices, 0xFF, 16 * sizeof(int64_t)); /* tudo -1 */
+    d->bits = 4;
+    d->lugares = tabela_vazia(d->bits);
     return d;
 }
 
-/* Lugar da chave na tabela de índices: o dela, ou o vazio onde ela entraria.
- * Sondagem linear: se o lugar está ocupado por outra chave, tenta o próximo. */
-static int64_t procura(NyxDict *d, uint64_t h, int64_t k, const char *p, int64_t n) {
-    for (uint64_t j = h & (uint64_t)d->mascara;; j = (j + 1) & (uint64_t)d->mascara) {
-        int64_t i = d->indices[j];
-        if (i < 0) return (int64_t)j;
-        char *e = entrada(d, i);
-        if (*(uint64_t *)(e + D_HASH) != h) continue;
-        if (d->chave_texto) {
-            NyxStr *c = (NyxStr *)(e + D_CHAVE);
-            if (c->n == n && (n == 0 || memcmp(c->p, p, (size_t)n) == 0)) return (int64_t)j;
-        } else if (*(int64_t *)(e + D_CHAVE) == k) {
-            return (int64_t)j;
-        }
+/* Primeiro lugar de um hash: os `bits` bits de cima. */
+static uint64_t inicio(NyxDict *d, uint64_t h) { return h >> (64 - d->bits); }
+
+/* Lugar da chave na tabela: o dela, ou o vazio onde ela entraria. Uma versão
+ * para cada tipo de chave, para a comparação não precisar decidir o tipo. */
+static uint64_t procura_int(NyxDict *d, uint64_t h, int64_t k) {
+    uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
+    uint32_t marca = (uint32_t)(h >> 32);
+    for (uint64_t j = inicio(d, h);; j = (j + 1) & mascara) {
+        uint64_t l = d->lugares[j];
+        if (l == 0) return j;
+        if ((uint32_t)(l >> 32) != marca) continue;
+        int64_t c;
+        memcpy(&c, entrada(d, (int64_t)(uint32_t)l - 1), 8);
+        if (c == k) return j;
     }
 }
 
-/* Tabela de índices mais de 2/3 cheia: dobra e reposiciona todo mundo. */
-static void reindexa(NyxDict *d) {
-    int64_t tam = (d->mascara + 1) * 2;
-    free(d->indices);
-    d->indices = aloca(bytes(tam, (int64_t)sizeof(int64_t)));
-    memset(d->indices, 0xFF, bytes(tam, (int64_t)sizeof(int64_t)));
-    d->mascara = tam - 1;
-    for (int64_t i = 0; i < d->tamanho; i++) {
-        uint64_t h = *(uint64_t *)(entrada(d, i) + D_HASH);
-        uint64_t j = h & (uint64_t)d->mascara;
-        while (d->indices[j] >= 0) j = (j + 1) & (uint64_t)d->mascara;
-        d->indices[j] = i;
+static uint64_t procura_texto(NyxDict *d, uint64_t h, const char *p, int64_t n) {
+    uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
+    uint32_t marca = (uint32_t)(h >> 32);
+    for (uint64_t j = inicio(d, h);; j = (j + 1) & mascara) {
+        uint64_t l = d->lugares[j];
+        if (l == 0) return j;
+        if ((uint32_t)(l >> 32) != marca) continue;
+        NyxStr c;
+        memcpy(&c, entrada(d, (int64_t)(uint32_t)l - 1), sizeof c);
+        if (c.n == n && (n == 0 || memcmp(c.p, p, (size_t)n) == 0)) return j;
     }
 }
 
-/* Endereço do valor da chave; se ela não existe e `cria`, cria com valor
- * zerado. Sem `cria`, devolve NULL quando não acha. */
-static void *lugar(NyxDict *d, int64_t k, const char *p, int64_t n, int cria) {
-    uint64_t h = d->chave_texto ? hash_texto(p, n) : hash_int(k);
-    int64_t j = procura(d, h, k, p, n);
-    if (d->indices[j] >= 0) return entrada(d, d->indices[j]) + D_VALOR;
-    if (!cria) return NULL;
+/* Tabela mais de 2/3 cheia: dobra. Cada lugar ocupado vai para a posição que
+ * a marca dele indica na tabela nova (a marca são os bits de cima do hash). */
+static void cresce_tabela(NyxDict *d) {
+    int64_t velho = (int64_t)1 << d->bits;
+    uint64_t *antiga = d->lugares;
+    d->bits++;
+    d->lugares = tabela_vazia(d->bits);
+    uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
+    for (int64_t i = 0; i < velho; i++) {
+        uint64_t l = antiga[i];
+        if (l == 0) continue;
+        uint64_t j = (l >> 32) >> (32 - d->bits);
+        while (d->lugares[j] != 0) j = (j + 1) & mascara;
+        d->lugares[j] = l;
+    }
+    free(antiga);
+}
+
+/* Chave nova no lugar vazio j: abre uma entrada no fim, com o valor zerado,
+ * e devolve o endereço do valor. */
+static char *nova_entrada(NyxDict *d, uint64_t j, uint64_t h) {
+    if (d->tamanho >= D_MAX_CHAVES) {
+        fflush(stdout);
+        fputs("erro: dicionário com chaves demais (o máximo é 2 bilhões)\n", stderr);
+        exit(1);
+    }
     if (d->tamanho == d->cap) {
-        if (d->cap > INT64_MAX / 2) memoria_esgotada();
         d->cap *= 2;
         d->entradas = realloc(d->entradas, bytes(d->cap, d->tam_entrada));
         if (!d->entradas) memoria_esgotada();
     }
     int64_t i = d->tamanho++;
     char *e = entrada(d, i);
-    memset(e, 0, (size_t)d->tam_entrada);
-    if (d->chave_texto) {
-        NyxStr c = {p, n};
-        memcpy(e + D_CHAVE, &c, sizeof c);
-    } else {
-        memcpy(e + D_CHAVE, &k, sizeof k);
-    }
-    memcpy(e + D_HASH, &h, sizeof h);
-    d->indices[j] = i;
-    if (d->tamanho * 3 > (d->mascara + 1) * 2) reindexa(d);
-    return e + D_VALOR;
+    memset(e + d->tam_chave, 0, (size_t)(d->tam_entrada - d->tam_chave));
+    d->lugares[j] = (h >> 32 << 32) | (uint64_t)(i + 1);
+    return e;
+}
+
+/* Depois de pôr uma chave: se a tabela passou de 2/3, cresce. */
+static void confere_carga(NyxDict *d) {
+    if (d->tamanho * 3 > ((int64_t)1 << d->bits) * 2) cresce_tabela(d);
+}
+
+static void *lugar_int(NyxDict *d, int64_t k, int cria) {
+    uint64_t h = hash_int(k);
+    uint64_t j = procura_int(d, h, k);
+    uint64_t l = d->lugares[j];
+    if (l != 0) return entrada(d, (int64_t)(uint32_t)l - 1) + 8;
+    if (!cria) return NULL;
+    char *e = nova_entrada(d, j, h);
+    memcpy(e, &k, 8);
+    confere_carga(d);
+    return e + 8;
+}
+
+static void *lugar_texto(NyxDict *d, const char *p, int64_t n, int cria) {
+    uint64_t h = hash_texto(p, n);
+    uint64_t j = procura_texto(d, h, p, n);
+    uint64_t l = d->lugares[j];
+    if (l != 0) return entrada(d, (int64_t)(uint32_t)l - 1) + sizeof(NyxStr);
+    if (!cria) return NULL;
+    char *e = nova_entrada(d, j, h);
+    NyxStr c = {p, n};
+    memcpy(e, &c, sizeof c);
+    confere_carga(d);
+    return e + sizeof(NyxStr);
 }
 
 /* d[k] = v: endereço onde guardar o valor (cria a chave se precisar). */
-void *nyx_dict_put_int(NyxDict *d, int64_t k) { return lugar(d, k, NULL, 0, 1); }
-void *nyx_dict_put_str(NyxDict *d, const char *p, int64_t n) { return lugar(d, 0, p, n, 1); }
+void *nyx_dict_put_int(NyxDict *d, int64_t k) { return lugar_int(d, k, 1); }
+void *nyx_dict_put_str(NyxDict *d, const char *p, int64_t n) { return lugar_texto(d, p, n, 1); }
 
 /* k in d e d.get(k, padrão): endereço do valor, ou NULL. */
-void *nyx_dict_find_int(NyxDict *d, int64_t k) { return lugar(d, k, NULL, 0, 0); }
-void *nyx_dict_find_str(NyxDict *d, const char *p, int64_t n) { return lugar(d, 0, p, n, 0); }
+void *nyx_dict_find_int(NyxDict *d, int64_t k) { return lugar_int(d, k, 0); }
+void *nyx_dict_find_str(NyxDict *d, const char *p, int64_t n) { return lugar_texto(d, p, n, 0); }
 
 /* d[k]: endereço do valor; chave que não existe para o programa. */
 void *nyx_dict_get_int(NyxDict *d, int64_t k, int64_t linha) {
-    void *v = lugar(d, k, NULL, 0, 0);
+    void *v = lugar_int(d, k, 0);
     if (!v) nyx_falha(linha, "a chave %lld não existe no dicionário", (long long)k);
     return v;
 }
 
 void *nyx_dict_get_str(NyxDict *d, const char *p, int64_t n, int64_t linha) {
-    void *v = lugar(d, 0, p, n, 0);
+    void *v = lugar_texto(d, p, n, 0);
     if (!v) nyx_falha(linha, "a chave \"%s\" não existe no dicionário", mostra(p, n));
     return v;
 }
 
-/* Endereços da chave e do valor da entrada i (para imprimir). */
-void *nyx_dict_key_at(NyxDict *d, int64_t i) { return entrada(d, i) + D_CHAVE; }
-void *nyx_dict_value_at(NyxDict *d, int64_t i) { return entrada(d, i) + D_VALOR; }
+/* Endereços da chave e do valor da entrada i (para imprimir e para o for). */
+void *nyx_dict_key_at(NyxDict *d, int64_t i) { return entrada(d, i); }
+void *nyx_dict_value_at(NyxDict *d, int64_t i) { return entrada(d, i) + d->tam_chave; }
 
 /* d.keys() e d.values(): listas novas, na ordem de inserção. */
 NyxList *nyx_dict_keys(NyxDict *d) {
-    int64_t tam = d->chave_texto ? 16 : 8;
+    int64_t tam = d->tam_chave;
     NyxList *l = nyx_list_new(tam, d->tamanho);
     for (int64_t i = 0; i < d->tamanho; i++)
-        memcpy(l->dados + i * tam, entrada(d, i) + D_CHAVE, (size_t)tam);
+        memcpy(l->dados + i * tam, entrada(d, i), (size_t)tam);
     return l;
 }
 
 NyxList *nyx_dict_values(NyxDict *d) {
     NyxList *l = nyx_list_new(d->tam_valor, d->tamanho);
     for (int64_t i = 0; i < d->tamanho; i++)
-        memcpy(l->dados + i * d->tam_valor, entrada(d, i) + D_VALOR, (size_t)d->tam_valor);
+        memcpy(l->dados + i * d->tam_valor, entrada(d, i) + d->tam_chave, (size_t)d->tam_valor);
     return l;
 }
 
