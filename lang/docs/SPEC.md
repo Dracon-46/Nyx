@@ -27,6 +27,7 @@ linguagem funcionar de ponta a ponta. Ela vai crescer junto com o NyxOS.
 | `bool`  | verdadeiro ou falso                 | `true`, `false`  |
 | `str`   | texto UTF-8 (veja [Textos](#textos)) | `"olá"`          |
 | `list[T]` | lista de itens do tipo T (veja [Listas](#listas)) | `[1, 2, 3]` |
+| struct  | campos com nome (veja [Structs](#structs)) | `Ponto(1, 2)` |
 
 Não existe conversão automática entre `int` e `float`. Para converter:
 `float(x)` e `int(y)` (este último corta as casas decimais).
@@ -212,6 +213,37 @@ nomes: list[str] = []   # lista vazia precisa do tipo
   cópia de item só. Na v0, a memória das listas não é liberada.
 - Ainda não existem pedaços de lista (`l[1:3]`), `==` entre listas nem `for`.
 
+## Structs
+
+Uma struct junta valores com nome. Ela é definida no nível de fora, com um
+campo por linha (ou entre chaves, separados por `;`):
+
+```nyx
+struct Ponto:
+    x: int
+    y: int
+
+struct Pessoa { nome: str; idade: int }
+
+p = Ponto(1, 2)         # um valor por campo, na ordem dos campos
+p.x                     # 1
+p.x = 10                # troca um campo
+p.y += 5                # conta num campo
+print(p)                # Ponto(x=10, y=7)
+```
+
+- **Compartilhada, como as listas:** `q = p` faz `q` e `p` serem a mesma struct.
+- Os campos podem ser de qualquer tipo, inclusive listas e outras structs.
+  Uma struct pode se referir a ela mesma através de uma lista, o que permite
+  montar árvores:
+
+  ```nyx
+  struct No:
+      valor: int
+      filhos: list[No]
+  ```
+- Ainda não existem métodos em structs, valores padrão nem `==` entre structs.
+
 ## Funções embutidas
 
 | Função       | O que faz                                                    |
@@ -228,7 +260,7 @@ nomes: list[str] = []   # lista vazia precisa do tipo
 
 ## Fora da v0 (próximas versões)
 
-Structs, enums com `match`, dicionários, leitura de arquivos,
+Enums com `match`, dicionários, leitura de arquivos,
 liberação de memória, módulos, ponteiros e acesso direto
 à memória, assembly embutido, chamada de funções C (FFI), concorrência, e
 compilação sem sistema operacional por baixo (para o NyxOS).
