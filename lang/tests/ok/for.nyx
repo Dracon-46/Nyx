@@ -1,0 +1,78 @@
+# for: listas, textos, dicionários e range.
+for x in [10, 20, 30]:
+    print(x)
+
+for i in range(3):
+    print("i =", i)
+
+for i in range(2, 5):
+    print(i)
+
+for i in range(10, 0, -3):
+    print(i)
+
+for i in range(5, 5):
+    print("não roda")
+
+total = 0
+for i in range(1, 101):
+    total += i
+print(total)
+
+for c in "Nyx":
+    print(c)
+
+idades = {"Ana": 30, "Bia": 25}
+for nome in idades:
+    print(nome, idades[nome])
+
+# break, continue e pass
+for i in range(10):
+    if i % 2 == 0:
+        continue
+    if i > 7:
+        break
+    print("ímpar", i)
+
+for i in range(2):
+    pass
+
+# mudar a variável não muda a contagem
+for i in range(3):
+    print(i)
+    i = 100
+
+# a lista pode crescer durante o laço (como no Python)
+l = [1, 2]
+for x in l:
+    if x < 4:
+        l.append(x + 2)
+print(l)
+
+# laços dentro de laços
+grade = [[1, 2], [3, 4]]
+soma = 0
+for linha in grade:
+    for v in linha:
+        soma += v
+print(soma)
+
+# for com structs e enums
+struct Ponto:
+    x: int
+    y: int
+
+for p in [Ponto(1, 2), Ponto(3, 4)]:
+    print(p.x + p.y)
+
+func conta_vogais(t: str) -> int:
+    n = 0
+    for c in t:
+        match c:
+            case "a" | "e" | "i" | "o" | "u":
+                n += 1
+            case _:
+                pass
+    return n
+
+print(conta_vogais("programação"))

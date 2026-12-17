@@ -95,7 +95,7 @@ fn is_generic(f: &FnDef) -> bool {
     f.params.iter().any(|(_, t)| t.is_none())
 }
 
-const BUILTINS: [&str; 12] = [
+const BUILTINS: [&str; 13] = [
     "print",
     "int",
     "float",
@@ -108,6 +108,7 @@ const BUILTINS: [&str; 12] = [
     "args",
     "exit",
     "run",
+    "range",
 ];
 
 /// Nomes que uma struct não pode ter: os tipos que já existem.
@@ -577,6 +578,23 @@ impl<'a> Checker<'a> {
                 ctx.assigned = entry.0;
                 ctx.dead = entry.1;
             }
+            StmtKind::For { var, iter, body } => {
+                let elem = self.for_item(iter)?;
+                // Como no while, o corpo pode rodar 0 vezes; dentro dele, a
+                // variável do for tem valor.
+                let entry = self.flow_entry();
+                let ctx = self.ctx();
+                ctx.assigned = entry.0.clone();
+                ctx.dead = false;
+                self.declare(var, &elem, s.line, s.col)?;
+                self.ctx().loop_depth += 1;
+                self.block(body)?;
+                self.ctx().loop_depth -= 1;
+                let ctx = self.ctx();
+                ctx.assigned = entry.0;
+                ctx.dead = entry.1;
+            }
+            StmtKind::Pass => {}
             StmtKind::Return(value) => {
                 let hint = self.ctx().declared_ret.clone();
                 let t = match value {
@@ -610,6 +628,42 @@ impl<'a> Checker<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Tipo da variável de `for x in iter`.
+    fn for_item(&mut self, iter: &Expr) -> Result<Type, CompileError> {
+        if let ExprKind::Call(name, args) = &iter.kind
+            && name == "range"
+        {
+            if args.is_empty() || args.len() > 3 {
+                return Err(CompileError::new(
+                    iter.line,
+                    iter.col,
+                    format!(
+                        "range recebe 1 a 3 números (fim; início, fim; início, fim, passo), mas recebeu {}",
+                        args.len()
+                    ),
+                ));
+            }
+            for a in args {
+                self.expect_type(a, Type::I64, "cada número do range")?;
+            }
+            return Ok(Type::I64);
+        }
+        let t = self.expr(iter)?;
+        match t {
+            Type::List(e) => Ok(*e),
+            Type::Str => Ok(Type::Str),
+            Type::Dict(k, _) => Ok(*k),
+            _ => Err(CompileError::new(
+                iter.line,
+                iter.col,
+                format!(
+                    "for funciona com listas, textos, dicionários e range(); não com {}",
+                    t
+                ),
+            )),
+        }
     }
 
     /// Estado no começo de um if, while ou match: quem já tem valor, e se
@@ -695,7 +749,7 @@ impl<'a> Checker<'a> {
                 {
                     return Err(err(format!(
                         "a variável '{}' pode não ter recebido valor aqui: ela só recebe valor \
-                         em alguns caminhos (dentro de um if, while ou match)",
+                         em alguns caminhos (dentro de um if, while, for ou match)",
                         name
                     )));
                 }
@@ -1078,6 +1132,9 @@ impl<'a> Checker<'a> {
                 Ok(Type::Unit)
             }
             // (tipos dos argumentos, tipo do resultado)
+            "range" => Err(err(
+                "range() só pode ser usado em um for: for i in range(10):".to_string(),
+            )),
             "read_file" | "write_file" | "args" | "exit" | "run" => {
                 let (params, ret): (&[Type], Type) = match name {
                     "read_file" => (&[Type::Str], Type::Str),
@@ -1559,12 +1616,15 @@ fn renumber_stmt(s: &mut Stmt, next: &mut usize) {
                 renumber_block(body, next);
             }
         }
-        StmtKind::While { cond, body } => {
+        StmtKind::While { cond, body }
+        | StmtKind::For {
+            iter: cond, body, ..
+        } => {
             renumber_expr(cond, next);
             renumber_block(body, next);
         }
         StmtKind::Return(Some(e)) => renumber_expr(e, next),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
     }
 }
 

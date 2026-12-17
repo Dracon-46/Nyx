@@ -470,6 +470,22 @@ impl Parser {
                 self.advance();
                 StmtKind::Break
             }
+            Tok::Pass => {
+                self.advance();
+                StmtKind::Pass
+            }
+            Tok::For => {
+                self.advance();
+                let var = self.ident("o nome da variável do for")?;
+                self.expect(&Tok::In, "'in' (ex.: for x in lista:)")?;
+                let iter = self.expr()?;
+                let body = self.block()?;
+                return Ok(Stmt {
+                    kind: StmtKind::For { var, iter, body },
+                    line,
+                    col,
+                });
+            }
             Tok::Continue => {
                 self.advance();
                 StmtKind::Continue
@@ -950,6 +966,8 @@ fn symbol_text(t: &Tok) -> &'static str {
         Tok::Match => "match",
         Tok::Case => "case",
         Tok::In => "in",
+        Tok::For => "for",
+        Tok::Pass => "pass",
         Tok::Return => "return",
         Tok::If => "if",
         Tok::Elif => "elif",
