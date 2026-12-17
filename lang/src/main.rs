@@ -15,6 +15,7 @@ mod error;
 mod lexer;
 mod loader;
 mod parser;
+mod pure;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
@@ -136,6 +137,12 @@ fn escape(s: &str) -> String {
 }
 
 /// Entrega o IR e o runtime ao clang, que otimiza e gera o executável.
+///
+/// O IR do programa é otimizado duas vezes. Na primeira, o LLVM descobre
+/// coisas que só aparecem depois de colar funções umas nas outras (contas
+/// iguais, como (n - 1) - 2 e (n - 2) - 1, que viram n - 3); na segunda, ele
+/// usa isso para juntar chamadas repetidas a funções puras. Em fib(40), isso
+/// é a diferença entre ~25 ms e ~300 ms.
 fn link(ir: &str, out: &Path) {
     let dir = std::env::temp_dir().join(format!("nyx-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("não consegui criar a pasta temporária");
@@ -143,6 +150,25 @@ fn link(ir: &str, out: &Path) {
     let rt = dir.join("nyx_rt.c");
     std::fs::write(&ll, ir).expect("não consegui gravar o IR");
     std::fs::write(&rt, RUNTIME_C).expect("não consegui gravar o runtime");
+    let bc = dir.join("program.bc");
+    let first = Command::new("clang")
+        .args(["-O2", "-Wno-override-module", "-c", "-emit-llvm", "-o"])
+        .arg(&bc)
+        .arg(&ll)
+        .status();
+    if !matches!(first, Ok(s) if s.success()) {
+        let _ = std::fs::remove_dir_all(&dir);
+        match first {
+            Ok(_) => eprintln!(
+                "erro: o clang não conseguiu otimizar o programa (isso é um bug do compilador)"
+            ),
+            Err(e) => eprintln!(
+                "erro: não consegui rodar o clang: {} (o LLVM/clang está instalado?)",
+                e
+            ),
+        }
+        exit(1);
+    }
     let mut cmd = Command::new("clang");
     cmd.args(["-O2", "-Wno-override-module"]);
     // Proteções do executável (valem para o runtime em C; o código gerado
@@ -172,14 +198,13 @@ fn link(ir: &str, out: &Path) {
     }
     // No Windows, o linker já liga por padrão ASLR (DYNAMICBASE e
     // HIGHENTROPYVA) e a pilha e os dados não executáveis (NXCOMPAT).
-    cmd.arg("-o").arg(out).arg(&ll).arg(&rt);
+    cmd.arg("-o").arg(out).arg(&bc).arg(&rt);
     // No Linux a matemática (isnan, isinf) fica numa biblioteca separada, a libm.
     // No Windows ela já faz parte da biblioteca C padrão, e "-lm" não existe.
+    // (no Windows o shell32.dll, que lê os argumentos em UTF-8, é carregado
+    // pelo runtime só quando o programa chama args())
     if !cfg!(windows) {
         cmd.arg("-lm");
-    } else {
-        // CommandLineToArgvW, que o runtime usa para ler os argumentos em UTF-8
-        cmd.arg("-lshell32");
     }
     let status = cmd.status();
     let _ = std::fs::remove_dir_all(&dir);

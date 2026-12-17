@@ -39,7 +39,6 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
-#include <shellapi.h>
 #else
 #include <signal.h>
 #include <sys/random.h>
@@ -248,11 +247,13 @@ typedef struct {
 /* Com 32 bits de marca, a tabela vai até 2^32 lugares; cheia até 2/3. */
 #define D_MAX_CHAVES 2000000000
 
-/* Chave secreta dos hashes, sorteada no começo de cada execução (nyx_init).
+/* Chave secreta dos hashes, sorteada uma vez por execução, quando o primeiro
+ * dicionário é criado (programas sem dicionário não pagam o sorteio).
  * Sem ela, quem escolhe as chaves de um dicionário (lidas de um arquivo ou
  * de um argumento) poderia escolher chaves que caem todas no mesmo lugar da
  * tabela, e cada busca passaria por todas elas (ataque HashDoS). */
 static uint64_t chave0, chave1;
+static int chaves_prontas;
 
 #define ROTL(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
 #define SIPROUND                                                                                   \
@@ -325,6 +326,7 @@ static void sorteia_chaves(void) {
 #endif
     chave0 = k[0];
     chave1 = k[1];
+    chaves_prontas = 1;
 }
 
 static char *entrada(NyxDict *d, int64_t i) { return d->entradas + i * d->tam_entrada; }
@@ -337,6 +339,7 @@ static uint64_t *tabela_vazia(int64_t bits) {
 }
 
 NyxDict *nyx_dict_new(int64_t chave_texto, int64_t tam_valor) {
+    if (!chaves_prontas) sorteia_chaves();
     NyxDict *d = aloca(sizeof(NyxDict));
     d->tamanho = 0;
     d->chave_texto = chave_texto;
@@ -567,25 +570,37 @@ static void protege_pilha(void) {
 }
 #endif
 
-/* Chamada no começo do main gerado: prepara a chave dos hashes, a proteção
- * da pilha e os argumentos para args(). */
+/* Chamada no começo do main gerado: prepara a proteção da pilha e guarda os
+ * argumentos para args(). */
 void nyx_init(int argc, char **argv) {
-    sorteia_chaves();
     protege_pilha();
     nyx_argc = argc;
     nyx_argv = argv;
+}
+
 #ifdef _WIN32
-    /* o argv do C no Windows não vem em UTF-8; pega a versão UTF-16 */
+/* O argv do C no Windows não vem em UTF-8: pega a versão UTF-16 do sistema e
+ * converte. A função que separa os argumentos fica no shell32.dll, que só é
+ * carregado aqui, no primeiro args(): abrir uma DLL custa milissegundos, e
+ * programas que não usam args() não pagam. */
+typedef wchar_t **(WINAPI *SeparaArgs)(const wchar_t *, int *);
+
+static void argumentos_utf8(void) {
+    static int prontos;
+    if (prontos) return;
+    prontos = 1;
+    HMODULE shell = LoadLibraryW(L"shell32.dll");
+    SeparaArgs separa = shell ? (SeparaArgs)(void *)GetProcAddress(shell, "CommandLineToArgvW") : NULL;
     int n;
-    wchar_t **largos = CommandLineToArgvW(GetCommandLineW(), &n);
+    wchar_t **largos = separa ? separa(GetCommandLineW(), &n) : NULL;
     if (largos) {
         nyx_argc = n;
-        nyx_argv = aloca((size_t)n * sizeof(char *));
+        nyx_argv = aloca(bytes(n, (int64_t)sizeof(char *)));
         for (int i = 0; i < n; i++) nyx_argv[i] = para_utf8(largos[i]);
         LocalFree(largos);
     }
-#endif
 }
+#endif
 
 /* fopen e system com caminhos e comandos em UTF-8, em qualquer sistema. */
 static FILE *abre(const char *caminho, const char *modo) {
@@ -617,6 +632,9 @@ static int roda(const char *cmd) {
 /* args(): os argumentos da linha de comando, sem o nome do programa. Os
  * textos apontam direto para a memória do sistema (não copia). */
 NyxList *nyx_args(void) {
+#ifdef _WIN32
+    argumentos_utf8();
+#endif
     int64_t n = nyx_argc > 1 ? nyx_argc - 1 : 0;
     NyxList *l = nyx_list_new(sizeof(NyxStr), n);
     for (int64_t i = 0; i < n; i++) {

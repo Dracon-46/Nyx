@@ -28,6 +28,7 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
         self_call: None,
         printers: HashSet::new(),
         printer_code: String::new(),
+        pure: crate::pure::pure_functions(checked),
     };
     let mut body = String::new();
     for f in &checked.fns {
@@ -128,10 +129,15 @@ declare void @nyx_erro_indice(i64, i64, i64) noreturn cold
 declare void @nyx_erro_indice_lista(i64, i64, i64) noreturn cold
 declare void @nyx_erro_pop_vazia(i64) noreturn cold
 declare void @nyx_erro_range_passo(i64) noreturn cold
-declare void @nyx_erro_estouro(i64) noreturn cold
-declare void @nyx_erro_divisao_zero(i64) noreturn cold
-declare void @nyx_erro_deslocamento(i64, i64) noreturn cold
-declare void @nyx_erro_float_int(double, i64) noreturn cold
+; As funções de erro das contas encerram o programa e nunca voltam. Para o
+; código gerado elas não mexem em memória nenhuma (memory(none)): assim uma
+; função que só faz contas continua pura para o LLVM, que pode juntar
+; chamadas repetidas a ela (fib(n-2) calculado uma vez só). A conferência
+; continua acontecendo; o que muda é só o que o otimizador pode supor.
+declare void @nyx_erro_estouro(i64) noreturn cold nounwind memory(none)
+declare void @nyx_erro_divisao_zero(i64) noreturn cold nounwind memory(none)
+declare void @nyx_erro_deslocamento(i64, i64) noreturn cold nounwind memory(none)
+declare void @nyx_erro_float_int(double, i64) noreturn cold nounwind memory(none)
 declare ptr @nyx_list_new(i64, i64)
 declare void @nyx_list_grow(ptr, i64) cold
 declare void @nyx_print_abre()
@@ -349,6 +355,14 @@ ok:
 ; não cabe neles, o programa para com a linha do erro, em vez de dar um número
 ; errado em silêncio (como fazem o C e o Rust compilado em modo release).
 ; O LLVM tira a conferência quando prova que a conta cabe (i + 1 com i < n).
+; Duas formas de cada conta:
+; - @nyx_add_i64: entre duas variáveis. O resultado sai do próprio intrínseco
+;   (uma conta só na máquina: add e jo).
+; - @nyx_addk_i64: com um número fixo (n - 1, i * 7). O intrínseco só dá o
+;   aviso de estouro e o resultado é um add nsw ("sem estouro com sinal"),
+;   verdade porque o estouro já foi descartado. Com o nsw, o LLVM simplifica
+;   cedo: (n - 1) - 2 vira n - 3, e chamadas iguais a funções puras são
+;   juntadas. Com um número fixo, o LLVM junta a conferência e a conta.
 define internal i64 @nyx_add_i64(i64 %a, i64 %b, i64 %linha) {
 entry:
   %r = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)
@@ -359,6 +373,19 @@ erro:
   call void @nyx_erro_estouro(i64 %linha)
   unreachable
 ok:
+  ret i64 %v
+}
+
+define internal i64 @nyx_addk_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  %v = add nsw i64 %a, %b
   ret i64 %v
 }
 
@@ -375,6 +402,19 @@ ok:
   ret i64 %v
 }
 
+define internal i64 @nyx_subk_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %a, i64 %b)
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  %v = sub nsw i64 %a, %b
+  ret i64 %v
+}
+
 define internal i64 @nyx_mul_i64(i64 %a, i64 %b, i64 %linha) {
 entry:
   %r = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %a, i64 %b)
@@ -385,6 +425,19 @@ erro:
   call void @nyx_erro_estouro(i64 %linha)
   unreachable
 ok:
+  ret i64 %v
+}
+
+define internal i64 @nyx_mulk_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %a, i64 %b)
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  %v = mul nsw i64 %a, %b
   ret i64 %v
 }
 
@@ -715,6 +768,8 @@ struct Val {
 }
 
 struct Gen<'a> {
+    /// Funções puras (só contas com int, float e bool): veja pure.rs.
+    pure: HashSet<String>,
     checked: &'a Checked,
     out: String,
     strings: Vec<String>,
@@ -832,12 +887,20 @@ impl<'a> Gen<'a> {
             .collect();
         // internal: só o próprio programa chama esta função, o que libera o
         // otimizador para colar, mudar ou apagar a função.
+        // nounwind: a Nyx não tem exceções; nada sai de uma função pulando.
+        // memory(none): a função é pura (pure.rs).
+        let attrs = if self.pure.contains(&f.name) {
+            "nounwind memory(none)"
+        } else {
+            "nounwind"
+        };
         let _ = writeln!(
             self.out,
-            "define internal {} {}({}) {{",
+            "define internal {} {}({}) {} {{",
             llty(&sig.ret),
             symbol,
-            params.join(", ")
+            params.join(", "),
+            attrs
         );
         let typed: Vec<(String, Type)> = f
             .params
@@ -2075,11 +2138,16 @@ impl<'a> Gen<'a> {
                 a.op, b.op, line
             )),
             (Add, false) | (Sub, false) | (Mul, false) | (Div, false) | (Rem, false) => {
-                let f = match op {
-                    Add => "add",
-                    Sub => "sub",
-                    Mul => "mul",
-                    Div => "div",
+                // um dos lados é um número fixo? (veja @nyx_addk_i64)
+                let fixed = a.op.parse::<i64>().is_ok() || b.op.parse::<i64>().is_ok();
+                let f = match (op, fixed) {
+                    (Add, false) => "add",
+                    (Add, true) => "addk",
+                    (Sub, false) => "sub",
+                    (Sub, true) => "subk",
+                    (Mul, false) => "mul",
+                    (Mul, true) => "mulk",
+                    (Div, _) => "div",
                     _ => "rem",
                 };
                 Some(format!(
