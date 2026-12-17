@@ -1,0 +1,35 @@
+# append em todas as voltas: a lista ganha o espaço antes do laço.
+a: list[int] = []
+for i in range(1000):
+    a.append(i * 2)
+    a.append(i * 2 + 1)
+print(len(a))
+print(a[0])
+print(a[1999])
+# lista que já tinha itens, e lida no mesmo laço
+b = [7, 8]
+for i in range(5):
+    b.append(b[i] + 1)
+print(b)
+# duas listas do mesmo tipo: podiam ser a mesma, então vai sem reserva
+c: list[int] = []
+d = c
+for i in range(4):
+    c.append(i)
+    d.append(i * 10)
+print(c)
+# append dentro de if: sem reserva, resultado igual
+e: list[int] = []
+for i in range(20):
+    if i % 7 == 0:
+        e.append(i)
+print(e)
+# bools: memset no lugar do laço
+f: list[bool] = []
+for i in range(10):
+    f.append(i % 3 == 0)
+print(f)
+g: list[str] = []
+for i in range(3):
+    g.append("x")
+print(g)

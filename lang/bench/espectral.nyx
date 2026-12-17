@@ -1,0 +1,43 @@
+func a(i: int, j: int) -> float:
+    return 1.0 / float((i + j) * (i + j + 1) / 2 + i + 1)
+
+func mult_av(v: list[float], av: list[float], n: int):
+    for i in range(n):
+        s = 0.0
+        for j in range(n):
+            s += a(i, j) * v[j]
+        av[i] = s
+
+func mult_atv(v: list[float], atv: list[float], n: int):
+    for i in range(n):
+        s = 0.0
+        for j in range(n):
+            s += a(j, i) * v[j]
+        atv[i] = s
+
+func mult_atav(v: list[float], out: list[float], tmp: list[float], n: int):
+    mult_av(v, tmp, n)
+    mult_atv(tmp, out, n)
+
+n = 2000
+u: list[float] = []
+v: list[float] = []
+tmp: list[float] = []
+for i in range(n):
+    u.append(1.0)
+    v.append(0.0)
+    tmp.append(0.0)
+for k in range(10):
+    mult_atav(u, v, tmp, n)
+    mult_atav(v, u, tmp, n)
+vbv = 0.0
+vv = 0.0
+for i in range(n):
+    vbv += u[i] * v[i]
+    vv += v[i] * v[i]
+r = vbv / vv
+# raiz quadrada por Newton
+x = r
+for k in range(60):
+    x = (x + r / x) / 2.0
+print(int(x * 1000000000.0))

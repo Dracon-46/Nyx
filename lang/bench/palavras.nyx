@@ -1,0 +1,10 @@
+d: dict[str, int] = {}
+x = 7
+for i in range(2000000):
+    x = (x * 1103515245 + 12345) % 2147483648
+    w = chr(97 + x % 26) + chr(97 + (x / 26) % 26) + chr(97 + (x / 676) % 26)
+    if w in d:
+        d[w] += 1
+    else:
+        d[w] = 1
+print(len(d), d.get("abc", 0), d.get("zzz", 0))

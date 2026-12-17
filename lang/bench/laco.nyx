@@ -1,0 +1,5 @@
+# soma com multiplicação e resto num laço quente
+total = 0
+for i in range(200000000):
+    total += (i * 7) % 13 - 6
+print(total)

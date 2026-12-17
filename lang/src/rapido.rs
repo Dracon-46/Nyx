@@ -13,7 +13,12 @@
 //! - cada `lista[v + base]` fica dentro da lista em todas as voltas: basta
 //!   conferir a primeira e a última volta, porque o índice só cresce;
 //! - cada acumulador (`total += conta`) não estoura: a conta tem resultado
-//!   entre dois números conhecidos, e o laço dá um número conhecido de voltas.
+//!   entre dois números conhecidos, e o laço dá um número conhecido de voltas;
+//! - cada lista com append solto no corpo ganha, de uma vez, o espaço de todos
+//!   os appends do laço; aí o append da cópia rápida só grava o item.
+//!
+//! O mesmo vale para um `while v < fim:` que termina em `v += passo` (veja
+//! `contador_while`): fim e passo são calculados uma vez, antes do laço.
 //!
 //! Este arquivo só olha a árvore; quem gera o código é o codegen.rs.
 
@@ -52,6 +57,10 @@ pub struct Plano {
     /// Acumuladores: nome e quanto, no mínimo e no máximo, uma volta inteira
     /// pode somar a ele.
     pub acumula: Vec<(String, i128, i128)>,
+    /// Listas que recebem append em toda volta: nome e quantos appends por
+    /// volta. Antes do laço a lista ganha espaço para todos eles, e na cópia
+    /// rápida o append só grava, sem ver se a lista encheu.
+    pub reservas: Vec<(String, i64)>,
 }
 
 impl Plano {
@@ -62,13 +71,15 @@ impl Plano {
 
 /// Analisa o laço `for var in range(...)` com este corpo. `tipo` dá o tipo de
 /// uma variável da função. Devolve None quando a cópia rápida não ganharia
-/// nada ou não pode ser feita.
+/// nada ou não pode ser feita. Com `exige_ganho` falso (laço while), devolve
+/// um plano mesmo vazio: ali a cópia rápida já ganha no próprio contador.
 pub fn planeja(
     var: &str,
     body: &[Stmt],
     checked: &Checked,
     pure: &HashSet<String>,
     tipo: &dyn Fn(&str) -> Option<Type>,
+    exige_ganho: bool,
 ) -> Option<Plano> {
     let mut v = Visita::default();
     v.bloco(body);
@@ -161,10 +172,106 @@ pub fn planeja(
         }
     }
 
-    if acessos.is_empty() && acumula.is_empty() && !v.conta_com_contador(var) {
+    // Reservas: `lista.append(x)` como comando solto no corpo (fora de if),
+    // num corpo sem break, continue nem return. Então cada volta faz
+    // exatamente aqueles appends, e o laço inteiro, voltas * appends: é o
+    // espaço que a lista ia ocupar de qualquer jeito. Nenhum outro append ou
+    // pop pode mexer numa lista do mesmo tipo (podia ser a mesma lista).
+    let mut reservas: Vec<(String, i64)> = Vec::new();
+    if !chama_impura && !v.sai {
+        for s in body {
+            if let StmtKind::Expr(e) = &s.kind
+                && let ExprKind::Method(obj, nome, _) = &e.kind
+                && nome == "append"
+                && let ExprKind::Var(l) = &obj.kind
+            {
+                match reservas.iter_mut().find(|(n, _)| n == l) {
+                    Some(r) => r.1 += 1,
+                    None => reservas.push((l.clone(), 1)),
+                }
+            }
+        }
+        reservas.retain(|(l, k)| {
+            let Some(t @ Type::List(_)) = tipo(l) else {
+                return false;
+            };
+            let mesmos: Vec<&Expr> = v
+                .metodos
+                .iter()
+                .filter(|o| checked.expr_types[o.id] == t)
+                .collect();
+            !v.atribuidas.contains(l)
+                && mesmos.len() == *k as usize
+                && mesmos
+                    .iter()
+                    .all(|o| matches!(&o.kind, ExprKind::Var(n) if n == l))
+        });
+    }
+
+    if exige_ganho
+        && acessos.is_empty()
+        && acumula.is_empty()
+        && reservas.is_empty()
+        && !v.conta_com_contador(var)
+    {
         return None;
     }
-    Some(Plano { acessos, acumula })
+    Some(Plano {
+        acessos,
+        acumula,
+        reservas,
+    })
+}
+
+/// Um `while` que é um contador: `while v < fim:` (ou `<=`) com o corpo
+/// terminando em `v += passo`, sendo fim e passo contas que o corpo não muda.
+pub struct ContadorWhile {
+    pub var: String,
+    pub menor_igual: bool,
+    pub fim: Expr,
+    pub passo: Expr,
+}
+
+/// O while tem a forma de contador? O resto do corpo (sem o `v += passo`)
+/// não pode mudar v, ter continue (que pularia o passo) nem outro laço.
+pub fn contador_while(
+    cond: &Expr,
+    body: &[Stmt],
+    tipo: &dyn Fn(&str) -> Option<Type>,
+) -> Option<ContadorWhile> {
+    let ExprKind::Binary(op @ (BinOp::Lt | BinOp::Le), l, fim) = &cond.kind else {
+        return None;
+    };
+    let ExprKind::Var(var) = &l.kind else {
+        return None;
+    };
+    if tipo(var) != Some(Type::I64) {
+        return None;
+    }
+    let (ultimo, resto) = body.split_last()?;
+    let StmtKind::Assign { name, value, .. } = &ultimo.kind else {
+        return None;
+    };
+    let ExprKind::Binary(BinOp::Add, x, passo) = &value.kind else {
+        return None;
+    };
+    if name != var || !matches!(&x.kind, ExprKind::Var(n) if n == var) {
+        return None;
+    }
+    let mut v = Visita::default();
+    v.bloco(resto);
+    if v.tem_laco || v.continua || v.atribuidas.contains(var) {
+        return None;
+    }
+    if !invariante(fim, var, &v.atribuidas, tipo) || !invariante(passo, var, &v.atribuidas, tipo) {
+        return None;
+    }
+    Some(ContadorWhile {
+        var: var.clone(),
+        menor_igual: *op == BinOp::Le,
+        fim: (**fim).clone(),
+        passo: (**passo).clone(),
+    })
 }
 
 /// Entre que números fica o resultado desta conta com int, na cópia rápida
@@ -333,6 +440,10 @@ pub fn chave(e: &Expr) -> String {
 #[derive(Default)]
 struct Visita {
     tem_laco: bool,
+    /// tem continue
+    continua: bool,
+    /// tem break, continue ou return
+    sai: bool,
     /// variáveis que recebem valor (=, +=, padrões do match)
     atribuidas: HashSet<String>,
     /// para cada variável, as atribuições `x += e` (false) e `x -= e` (true)
@@ -424,8 +535,16 @@ impl Visita {
                 }
             }
             StmtKind::While { .. } | StmtKind::For { .. } => self.tem_laco = true,
-            StmtKind::Return(Some(e)) => self.expr(e),
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => {}
+            StmtKind::Return(Some(e)) => {
+                self.sai = true;
+                self.expr(e)
+            }
+            StmtKind::Continue => {
+                self.continua = true;
+                self.sai = true;
+            }
+            StmtKind::Return(None) | StmtKind::Break => self.sai = true,
+            StmtKind::Pass => {}
         }
     }
 

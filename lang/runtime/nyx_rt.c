@@ -33,6 +33,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -192,6 +193,39 @@ static void *aloca(size_t n) {
 /* Memória para o código gerado (textos novos, structs, variantes). */
 void *nyx_aloca(int64_t n) { return aloca(bytes(n, 1)); }
 
+/* a + b com textos. Devolve onde ficam os na + nb bytes.
+ *
+ * Um texto é só (endereço, tamanho) e nunca muda depois de criado. Então,
+ * se `a` é exatamente o último texto que esta função montou (mesmo endereço,
+ * mesmo tamanho) e o espaço dele ainda tem folga, os bytes de b podem ir logo
+ * depois, no mesmo lugar: quem tinha `a` continua vendo os mesmos na bytes,
+ * que não mudaram. É o que faz `s += x` num laço custar só os bytes de x, e
+ * não uma cópia de s inteiro a cada volta. Quando o espaço acaba, o novo tem
+ * o dobro do tamanho. */
+static char *junta_base;
+static int64_t junta_usado, junta_cap;
+
+char *nyx_str_junta(const char *pa, int64_t na, const char *pb, int64_t nb) {
+    if (na > INT64_MAX - nb) memoria_esgotada();
+    int64_t n = na + nb;
+    int continua = junta_base != NULL && pa == junta_base && na == junta_usado;
+    if (continua && n <= junta_cap) {
+        memmove(junta_base + na, pb, (size_t)nb);
+        junta_usado = n;
+        return junta_base;
+    }
+    /* texto que vai crescendo: deixa folga; junção avulsa: tamanho exato */
+    int64_t cap = n;
+    if (continua) cap = n > INT64_MAX / 2 ? n : (n < 8 ? 16 : n * 2);
+    char *p = aloca(bytes(cap, 1));
+    memcpy(p, pa, (size_t)na);
+    memcpy(p + na, pb, (size_t)nb);
+    junta_base = p;
+    junta_usado = n;
+    junta_cap = cap;
+    return p;
+}
+
 /* ---------- listas ---------- */
 
 /* Lista nova com n itens (o código gerado preenche os itens depois). */
@@ -212,6 +246,24 @@ void nyx_list_grow(NyxList *l, int64_t tam_item) {
     if (!dados) memoria_esgotada();
     l->dados = dados;
     l->capacidade = nova;
+}
+
+/* Antes de um laço que faz `extra` appends: garante espaço para todos eles.
+ * Devolve 1 se conseguiu; 0 se não (aí o laço normal roda, e cada append
+ * cresce a lista como sempre, parando com o erro de memória se for o caso).
+ * Cresce para o dobro, ou direto para o que precisa se for mais que isso. */
+bool nyx_list_reserva(NyxList *l, int64_t tam_item, int64_t extra) {
+    if (extra < 0 || l->tamanho > INT64_MAX - extra) return false;
+    int64_t precisa = l->tamanho + extra;
+    if (precisa <= l->capacidade) return true;
+    int64_t nova = l->capacidade > INT64_MAX / 2 ? INT64_MAX : l->capacidade * 2;
+    if (nova < precisa) nova = precisa;
+    if (tam_item > 0 && nova > INT64_MAX / tam_item) return false;
+    char *dados = realloc(l->dados, (size_t)(nova * tam_item));
+    if (!dados) return false;
+    l->dados = dados;
+    l->capacidade = nova;
+    return true;
 }
 
 /* ---------- dicionários ---------- */

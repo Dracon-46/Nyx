@@ -1,0 +1,15 @@
+# s += x aproveita o espaço do texto, mas nenhum texto antigo pode mudar.
+s = "ab"
+t = s + "c"
+u = s + "d"
+print(t, u, s)
+x = ""
+for i in range(12):
+    x += str(i)
+y = x
+x += "!"
+y += "?"
+print(x, y)
+z = y
+y += "fim"
+print(z, y, len(x), len(y), len(z))

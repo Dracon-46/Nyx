@@ -40,22 +40,44 @@ A especificação completa está em [`lang/docs/SPEC.md`](lang/docs/SPEC.md).
 
 ### Velocidade
 
-Fibonacci recursivo, `fib(40)` (cerca de 330 milhões de chamadas no algoritmo
-ingênuo), no Windows, melhor de 9 execuções, contando ~15 ms para abrir o processo:
+O lema é ser **mais rápida que C**, com todas as conferências de segurança
+ligadas. Treze programas, cada um escrito em Nyx e em C, no mesmo
+algoritmo (Windows, clang 23, menor tempo de 5 execuções, em ms, contando
+~200 ms para abrir o processo):
 
-| Linguagem          | Tempo   |
-|--------------------|---------|
-| **Nyx v0**         | ~24 ms  |
-| Rust (`rustc -O`)  | ~218 ms |
-| C (`clang -O2`)    | ~276 ms |
+| Programa    | O que mede                          | C -O2 | C native | Nyx     |
+|-------------|-------------------------------------|------:|---------:|--------:|
+| `fib`       | recursão (`fib(40)`)                |   534 |      534 | **251** |
+| `arvores`   | alocar árvores binárias             |   360 |      368 | **295** |
+| `crivo`     | crivo de Eratóstenes (50 milhões)   |   573 |      570 | **560** |
+| `laco`      | laço com conta simples              |   338 |      301 |     303 |
+| `mandel`    | Mandelbrot (float)                  |   466 |      357 |     360 |
+| `espectral` | spectral-norm (float, funções)      |   394 |      407 |     395 |
+| `textos`    | juntar textos e percorrer letras    |   261 |      260 |     261 |
+| `matriz`    | multiplicar matrizes de float       |   253 |      244 |     266 |
+| `fannkuch`  | permutações em listas pequenas      |   402 |      418 |     425 |
+| `collatz`   | desvios difíceis de prever          |   663 |      661 |     761 |
+| `quicksort` | ordenar 3 milhões de ints           |   465 |      452 |     549 |
+| `dict_int`  | dicionário com chaves int           |   303 |      304 |     429 |
+| `palavras`  | dicionário com chaves de texto      |   257 |      255 |     707 |
 
-A diferença vem do **inlining recursivo**: o compilador da Nyx cola uma cópia de
-cada função recursiva dentro dela mesma. Como `fib` não tem efeitos colaterais, o
-LLVM ainda junta as chamadas repetidas: `fib(n) = fib(n-2) + 2·fib(n-3) + fib(n-4)`.
-O clang e o rustc não colam funções recursivas dentro delas mesmas. Em código sem
-recursão, a Nyx gera a mesma máquina que o C.
+Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
+que falta. Nos dicionários, a Nyx usa SipHash (que impede ataques de colisão)
+e o C do teste usa um hash simples sem essa proteção.
+Em `arvores`, a vantagem ainda não é justa: a Nyx não devolve memória
+(falta o gerenciamento de memória), e o C libera cada árvore depois de usar.
 
-Os arquivos estão em `lang/bench/` (com `fib(35)`; troque por 40 para repetir a medição).
+De onde vem a vantagem:
+- **inlining recursivo**: o compilador cola uma cópia de cada função recursiva
+  dentro dela mesma, e o LLVM junta as chamadas repetidas de `fib`;
+- **laço rápido**: antes de um laço, a Nyx confere de uma vez só que nenhum
+  índice sai da lista e nenhuma conta estoura, e roda uma cópia do laço sem
+  conferências; se a conferência falhar, roda o laço normal, que para com o
+  erro na linha certa;
+- **marcas de memória** (TBAA): o LLVM sabe que o tamanho de uma lista e os
+  itens dela nunca ocupam o mesmo lugar.
+
+Para repetir: `bash lang/bench/roda.sh` (ou `roda.sh crivo fib` para alguns).
 
 ## Como usar
 

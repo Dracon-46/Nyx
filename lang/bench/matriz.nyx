@@ -1,0 +1,17 @@
+n = 400
+a: list[float] = []
+b: list[float] = []
+c: list[float] = []
+for i in range(n * n):
+    a.append(float(i % 7) * 0.5)
+    b.append(float(i % 5) * 0.25)
+    c.append(0.0)
+for i in range(n):
+    for k in range(n):
+        x = a[i * n + k]
+        for j in range(n):
+            c[i * n + j] += x * b[k * n + j]
+s = 0.0
+for i in range(n * n):
+    s += c[i]
+print(int(s))

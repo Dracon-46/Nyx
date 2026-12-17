@@ -1,0 +1,7 @@
+baixo = -3074457345618258603
+x = 0
+if baixo < 0:
+    x = 3 * baixo + 1
+else:
+    x = baixo / 2
+print(x)

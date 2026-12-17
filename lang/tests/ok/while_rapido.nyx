@@ -1,0 +1,64 @@
+# while que é um contador: cópia rápida quando o contador e o passo cabem.
+n = 30
+v: list[int] = []
+for i in range(n):
+    v.append(i * i)
+# < com passo fixo
+s = 0
+j = 1
+while j < n:
+    s += v[j]
+    j += 3
+print(s)
+print(j)
+# <= com passo numa variável, e índice com base
+p = 4
+j = 2
+t = 0
+while j <= n - 3:
+    t += v[j + 2]
+    j += p
+print(t)
+print(j)
+# nenhuma volta: j continua como estava
+j = 50
+while j < n:
+    j += 1
+print(j)
+# começo negativo: vai pelo laço normal e dá o mesmo resultado
+j = -5
+c = 0
+while j < 5:
+    c += 1
+    j += 2
+print(c)
+print(j)
+# break no meio: j fica com o valor da volta em que saiu
+j = 0
+while j < 100:
+    if v[j] > 50:
+        break
+    j += 1
+print(j)
+# while dentro de while (o crivo)
+m = 100
+eh: list[bool] = []
+for i in range(m + 1):
+    eh.append(true)
+eh[0] = false
+eh[1] = false
+i = 2
+while i * i <= m:
+    if eh[i]:
+        k = i * i
+        while k <= m:
+            eh[k] = false
+            k += i
+    i += 1
+primos = 0
+for k in range(m + 1):
+    if eh[k]:
+        primos += 1
+print(primos)
+print(eh[97])
+print(eh[91])

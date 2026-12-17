@@ -1,0 +1,25 @@
+enum Arvore:
+    Folha
+    No(esq: Arvore, dir: Arvore)
+
+func cria(d: int) -> Arvore:
+    if d == 0:
+        return Arvore.Folha
+    return Arvore.No(cria(d - 1), cria(d - 1))
+
+func conta(t: Arvore) -> int:
+    match t:
+        case Arvore.No(e, d):
+            return 1 + conta(e) + conta(d)
+        case Arvore.Folha:
+            return 1
+
+maxd = 14
+total = 0
+d = 4
+while d <= maxd:
+    iters = 1 << (maxd - d + 4)
+    for i in range(iters):
+        total += conta(cria(d))
+    d += 2
+print(total)
