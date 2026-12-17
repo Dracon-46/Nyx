@@ -89,10 +89,12 @@ pub fn planeja(
     for obj in &v.metodos {
         tipos_mudados.insert(checked.expr_types[obj.id].clone());
     }
-    let chama_impura = v
-        .chamadas
-        .iter()
-        .any(|id| checked.call_targets.get(id).is_some_and(|f| !pure.contains(f)));
+    let chama_impura = v.chamadas.iter().any(|id| {
+        checked
+            .call_targets
+            .get(id)
+            .is_some_and(|f| !pure.contains(f))
+    });
 
     let mut acessos: Vec<Acesso> = Vec::new();
     if !chama_impura {
@@ -142,7 +144,11 @@ pub fn planeja(
         for (menos, e) in somas {
             match faixa(e, var) {
                 Some((a, b)) => {
-                    let (a, b) = if *menos { (-b, a.wrapping_neg()) } else { (a, b) };
+                    let (a, b) = if *menos {
+                        (-b, a.wrapping_neg())
+                    } else {
+                        (a, b)
+                    };
                     lo += a.min(0);
                     hi += b.max(0);
                 }
@@ -166,9 +172,8 @@ pub fn planeja(
 /// se algum pedaço da conta pode estourar.
 pub fn faixa(e: &Expr, var: &str) -> Option<(i128, i128)> {
     use BinOp::*;
-    let cabe = |(a, b): (i128, i128)| {
-        (a >= i64::MIN as i128 && b <= i64::MAX as i128).then_some((a, b))
-    };
+    let cabe =
+        |(a, b): (i128, i128)| (a >= i64::MIN as i128 && b <= i64::MAX as i128).then_some((a, b));
     match &e.kind {
         ExprKind::Int(k) => Some((*k as i128, *k as i128)),
         ExprKind::Var(n) if n == var => Some((0, CONTADOR_MAX)),
@@ -192,7 +197,9 @@ pub fn faixa(e: &Expr, var: &str) -> Option<(i128, i128)> {
                 }
                 // resto por um número fixo (nem 0 nem -1): menor que ele
                 Rem => {
-                    let ExprKind::Int(k) = r.kind else { return None };
+                    let ExprKind::Int(k) = r.kind else {
+                        return None;
+                    };
                     if k == 0 || k == -1 {
                         return None;
                     }
@@ -207,14 +214,18 @@ pub fn faixa(e: &Expr, var: &str) -> Option<(i128, i128)> {
                 }
                 // divisão por um número fixo positivo: corta as casas
                 Div => {
-                    let ExprKind::Int(k) = r.kind else { return None };
+                    let ExprKind::Int(k) = r.kind else {
+                        return None;
+                    };
                     if k <= 0 {
                         return None;
                     }
                     Some((a / k as i128, b / k as i128))
                 }
                 FloorDiv => {
-                    let ExprKind::Int(k) = r.kind else { return None };
+                    let ExprKind::Int(k) = r.kind else {
+                        return None;
+                    };
                     if k <= 0 {
                         return None;
                     }
@@ -222,7 +233,9 @@ pub fn faixa(e: &Expr, var: &str) -> Option<(i128, i128)> {
                 }
                 // & com um número fixo que não é negativo: entre 0 e ele
                 BitAnd => {
-                    let ExprKind::Int(k) = r.kind else { return None };
+                    let ExprKind::Int(k) = r.kind else {
+                        return None;
+                    };
                     if k < 0 {
                         return None;
                     }
@@ -230,14 +243,18 @@ pub fn faixa(e: &Expr, var: &str) -> Option<(i128, i128)> {
                     Some((0, if a >= 0 { k.min(b) } else { k }))
                 }
                 Shr => {
-                    let ExprKind::Int(k) = r.kind else { return None };
+                    let ExprKind::Int(k) = r.kind else {
+                        return None;
+                    };
                     if !(0..64).contains(&k) {
                         return None;
                     }
                     Some((a >> k, b >> k))
                 }
                 Shl => {
-                    let ExprKind::Int(k) = r.kind else { return None };
+                    let ExprKind::Int(k) = r.kind else {
+                        return None;
+                    };
                     if !(0..63).contains(&k) {
                         return None;
                     }
@@ -348,8 +365,7 @@ impl Visita {
             StmtKind::Assign { name, value, .. } => {
                 self.atribuidas.insert(name.clone());
                 match &value.kind {
-                    ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r)
-                        if matches!(&l.kind, ExprKind::Var(n) if n == name) =>
+                    ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) if matches!(&l.kind, ExprKind::Var(n) if n == name) =>
                     {
                         self.somas
                             .entry(name.clone())

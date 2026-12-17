@@ -1268,7 +1268,13 @@ impl<'a> Gen<'a> {
                 // item de lista: calcula o endereço e lê o valor de lá
                 let slot = self.slot_lista(value, index, &ty, e.line);
                 let t = self.new_tmp();
-                self.emit(&format!("{} = load {}, ptr {}{}", t, llty(&ty), slot, TB_ITEM));
+                self.emit(&format!(
+                    "{} = load {}, ptr {}{}",
+                    t,
+                    llty(&ty),
+                    slot,
+                    TB_ITEM
+                ));
                 Val { op: t, ty }
             }
             ExprKind::Index(value, index) => {
@@ -1309,7 +1315,13 @@ impl<'a> Gen<'a> {
                 let s = self.expr(obj);
                 let slot = self.field_slot(&s, field);
                 let t = self.new_tmp();
-                self.emit(&format!("{} = load {}, ptr {}{}", t, llty(&ty), slot, TB_CAMPO));
+                self.emit(&format!(
+                    "{} = load {}, ptr {}{}",
+                    t,
+                    llty(&ty),
+                    slot,
+                    TB_CAMPO
+                ));
                 Val { op: t, ty }
             }
         }
@@ -1669,8 +1681,12 @@ impl<'a> Gen<'a> {
             let (dados, n) = match cabecalhos.get(&ac.lista) {
                 Some(x) => x.clone(),
                 None => {
-                    let (l, pn, n, dados) =
-                        (self.new_tmp(), self.new_tmp(), self.new_tmp(), self.new_tmp());
+                    let (l, pn, n, dados) = (
+                        self.new_tmp(),
+                        self.new_tmp(),
+                        self.new_tmp(),
+                        self.new_tmp(),
+                    );
                     let slot = self.vars[&ac.lista].0.clone();
                     self.emit(&format!("{} = load ptr, ptr {}", l, slot));
                     self.emit(&format!(
@@ -1693,8 +1709,12 @@ impl<'a> Gen<'a> {
                             let f = if *menos { "ssub" } else { "sadd" };
                             let mut ends = Vec::new();
                             for x in [a.to_string(), ult.clone()] {
-                                let (r, v, o, no) =
-                                    (self.new_tmp(), self.new_tmp(), self.new_tmp(), self.new_tmp());
+                                let (r, v, o, no) = (
+                                    self.new_tmp(),
+                                    self.new_tmp(),
+                                    self.new_tmp(),
+                                    self.new_tmp(),
+                                );
                                 self.emit(&format!(
                                     "{} = call {{ i64, i1 }} @llvm.{}.with.overflow.i64(i64 {}, i64 {})",
                                     r, f, x, bv
@@ -1852,10 +1872,12 @@ impl<'a> Gen<'a> {
     ) -> Option<(String, &'b Expr, Option<&'b Expr>)> {
         let [(_, corpo)] = branches else { return None };
         let atrib = |b: &'b [Stmt]| match b {
-            [Stmt {
-                kind: StmtKind::Assign { name, value, .. },
-                ..
-            }] => Some((name, value)),
+            [
+                Stmt {
+                    kind: StmtKind::Assign { name, value, .. },
+                    ..
+                },
+            ] => Some((name, value)),
             _ => None,
         };
         let (nome, sim) = atrib(corpo)?;
@@ -1925,7 +1947,10 @@ impl<'a> Gen<'a> {
         };
         self.mascara = None;
         let (v, ok) = (self.new_tmp(), self.new_tmp());
-        self.emit(&format!("{} = select i1 {}, i64 {}, i64 {}", v, c.op, v1, v2));
+        self.emit(&format!(
+            "{} = select i1 {}, i64 {}, i64 {}",
+            v, c.op, v1, v2
+        ));
         self.emit(&format!("{} = and i1 {}, {}", ok, ok1, ok2));
         if !(ok1 == "true" && ok2 == "true") {
             let (bom, ruim) = (self.new_label("if_ok"), self.new_label("if_estouro"));
@@ -1952,7 +1977,13 @@ impl<'a> Gen<'a> {
         let r = self.rapido.as_ref()?;
         let chave = format!("{}[{}]", nome, rapido::chave(indice));
         let (dados, base) = r.listas.get(&chave)?.clone();
-        let ac = r.plano.acessos.iter().find(|a| a.chave == chave)?.indice.clone();
+        let ac = r
+            .plano
+            .acessos
+            .iter()
+            .find(|a| a.chave == chave)?
+            .indice
+            .clone();
         let var_slot = self.vars[&r.var].0.clone();
         let idx = match ac {
             Indice::Contador { menos, .. } => {
@@ -2072,7 +2103,13 @@ impl<'a> Gen<'a> {
                 "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
                 f, st, p, k
             ));
-            self.emit(&format!("store {} {}, ptr {}{}", llty(&v.ty), v.op, f, TB_CAMPO));
+            self.emit(&format!(
+                "store {} {}, ptr {}{}",
+                llty(&v.ty),
+                v.op,
+                f,
+                TB_CAMPO
+            ));
         }
         Val { op: p, ty }
     }
@@ -2114,7 +2151,10 @@ impl<'a> Gen<'a> {
                 self.binary_vals(op, old, v, ft.clone(), line)
             }
         };
-        self.emit(&format!("store {} {}, ptr {}{}", lt, new.op, slot, TB_CAMPO));
+        self.emit(&format!(
+            "store {} {}, ptr {}{}",
+            lt, new.op, slot, TB_CAMPO
+        ));
     }
 
     /// Endereço de `lista[indice]`: sem conferir, se a cópia rápida do laço
@@ -2254,7 +2294,10 @@ impl<'a> Gen<'a> {
                 (self.list_slot(&l.op, &i.op, &elem, line), new)
             }
         };
-        self.emit(&format!("store {} {}, ptr {}{}", lt, new.1.op, new.0, TB_ITEM));
+        self.emit(&format!(
+            "store {} {}, ptr {}{}",
+            lt, new.1.op, new.0, TB_ITEM
+        ));
     }
 
     /// Chama a função `nyx_dict_{f}_int` ou `_str` do runtime (f é put, find
