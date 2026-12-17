@@ -114,6 +114,21 @@ declare void @nyx_print_abre()
 declare void @nyx_print_fecha()
 declare void @nyx_print_virgula()
 declare void @nyx_print_repr_str(ptr, i64)
+declare void @nyx_print_abre_chave()
+declare void @nyx_print_fecha_chave()
+declare void @nyx_print_dois_pontos()
+declare ptr @nyx_dict_new(i64, i64)
+declare ptr @nyx_dict_put_int(ptr, i64)
+declare ptr @nyx_dict_put_str(ptr, ptr, i64)
+declare ptr @nyx_dict_find_int(ptr, i64)
+declare ptr @nyx_dict_find_str(ptr, ptr, i64)
+declare ptr @nyx_dict_get_int(ptr, i64, i64)
+declare ptr @nyx_dict_get_str(ptr, ptr, i64, i64)
+declare ptr @nyx_dict_key_at(ptr, i64)
+declare ptr @nyx_dict_value_at(ptr, i64)
+declare ptr @nyx_dict_keys(ptr)
+declare ptr @nyx_dict_values(ptr)
+declare zeroext i1 @nyx_str_contains(ptr, i64, ptr, i64)
 declare ptr @malloc(i64)
 declare i32 @memcmp(ptr, ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
@@ -351,7 +366,7 @@ fn llty(t: &Type) -> &'static str {
         Type::F64 => "double",
         Type::Bool => "i1",
         Type::Str => "%nyx.str",
-        Type::List(_) | Type::Named(_) => "ptr",
+        Type::List(_) | Type::Named(_) | Type::Dict(..) => "ptr",
         Type::Unit => "void",
     }
 }
@@ -362,7 +377,7 @@ fn zero(t: &Type) -> &'static str {
         Type::F64 => "0.0",
         Type::Bool => "false",
         Type::Str => "zeroinitializer",
-        Type::List(_) | Type::Named(_) => "null",
+        Type::List(_) | Type::Named(_) | Type::Dict(..) => "null",
         Type::Unit => "",
     }
 }
@@ -458,6 +473,9 @@ fn expr_calls(e: &Expr, name: &str, targets: &Targets) -> bool {
                 || args.iter().any(|a| expr_calls(a, name, targets))
         }
         ExprKind::List(items) => items.iter().any(|a| expr_calls(a, name, targets)),
+        ExprKind::Dict(pairs) => pairs
+            .iter()
+            .any(|(k, v)| expr_calls(k, name, targets) || expr_calls(v, name, targets)),
         ExprKind::Method(obj, _, args) => {
             expr_calls(obj, name, targets) || args.iter().any(|a| expr_calls(a, name, targets))
         }
@@ -799,6 +817,34 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, ty),
             ExprKind::Call(name, args) => self.call(e.id, e.line, name, args, ty),
+            ExprKind::Index(value, index) if matches!(self.ty_of(value), Type::Dict(..)) => {
+                let d = self.expr(value);
+                let k = self.expr(index);
+                let slot = self.dict_call("get", &d.op, &k, Some(e.line));
+                let t = self.new_tmp();
+                self.emit(&format!("{} = load {}, ptr {}", t, llty(&ty), slot));
+                Val { op: t, ty }
+            }
+            ExprKind::Dict(pairs) => {
+                let Type::Dict(kt, vt) = &ty else {
+                    unreachable!()
+                };
+                let d = self.new_tmp();
+                self.emit(&format!(
+                    "{} = call ptr @nyx_dict_new(i64 {}, i64 {})",
+                    d,
+                    (**kt == Type::Str) as u8,
+                    item_size(vt)
+                ));
+                let lt = llty(vt);
+                for (k, v) in pairs {
+                    let k = self.expr(k);
+                    let v = self.expr(v);
+                    let slot = self.dict_call("put", &d, &k, None);
+                    self.emit(&format!("store {} {}, ptr {}", lt, v.op, slot));
+                }
+                Val { op: d, ty }
+            }
             ExprKind::Index(value, index) if self.ty_of(value) != Type::Str => {
                 // item de lista: calcula o endereço e lê o valor de lá
                 let l = self.expr(value);
@@ -1130,6 +1176,9 @@ impl<'a> Gen<'a> {
     /// lista.append(x) e lista.pop()
     fn method(&mut self, obj: &Expr, name: &str, args: &[Expr], ty: Type, line: usize) -> Val {
         let l = self.expr(obj);
+        if matches!(l.ty, Type::Dict(..)) {
+            return self.dict_method(&l, name, args, ty);
+        }
         let elem = l.ty.elem().unwrap().clone();
         let lt = llty(&elem);
         let size = item_size(&elem);
@@ -1166,6 +1215,9 @@ impl<'a> Gen<'a> {
         value: &Expr,
         line: usize,
     ) {
+        if let Type::Dict(_, vt) = self.ty_of(target) {
+            return self.dict_assign(target, index, op, value, &vt, line);
+        }
         let elem = self.ty_of(target).elem().unwrap().clone();
         let lt = llty(&elem);
         let new = match op {
@@ -1198,6 +1250,168 @@ impl<'a> Gen<'a> {
         self.emit(&format!("store {} {}, ptr {}", lt, new.1.op, new.0));
     }
 
+    /// Chama a função `nyx_dict_{f}_int` ou `_str` do runtime (f é put, find
+    /// ou get) e devolve o endereço do valor que ela achou.
+    fn dict_call(&mut self, f: &str, d: &str, key: &Val, line: Option<usize>) -> String {
+        let line = line.map(|l| format!(", i64 {}", l)).unwrap_or_default();
+        let key = if key.ty == Type::Str {
+            let (p, n) = self.str_parts(key);
+            format!("_str(ptr {}, ptr {}, i64 {}{})", d, p, n, line)
+        } else {
+            format!("_int(ptr {}, i64 {}{})", d, key.op, line)
+        };
+        let t = self.new_tmp();
+        self.emit(&format!("{} = call ptr @nyx_dict_{}{}", t, f, key));
+        t
+    }
+
+    /// d[k] = v e d[k] op= v. Como nas listas, o endereço é procurado de
+    /// novo depois de calcular v (que pode ter feito o dicionário crescer).
+    fn dict_assign(
+        &mut self,
+        target: &Expr,
+        index: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+        vt: &Type,
+        line: usize,
+    ) {
+        let lt = llty(vt);
+        let (d, k, new) = match op {
+            None => {
+                let v = self.expr(value);
+                let d = self.expr(target);
+                let k = self.expr(index);
+                (d, k, v)
+            }
+            Some(op) => {
+                let d = self.expr(target);
+                let k = self.expr(index);
+                let slot = self.dict_call("get", &d.op, &k, Some(line));
+                let old = self.new_tmp();
+                self.emit(&format!("{} = load {}, ptr {}", old, lt, slot));
+                let old = Val {
+                    op: old,
+                    ty: vt.clone(),
+                };
+                let v = self.expr(value);
+                let new = self.binary_vals(op, old, v, vt.clone());
+                (d, k, new)
+            }
+        };
+        let slot = self.dict_call("put", &d.op, &k, None);
+        self.emit(&format!("store {} {}, ptr {}", lt, new.op, slot));
+    }
+
+    /// d.get(k, padrão), d.keys(), d.values()
+    fn dict_method(&mut self, d: &Val, name: &str, args: &[Expr], ty: Type) -> Val {
+        let t = self.new_tmp();
+        match name {
+            "keys" | "values" => {
+                self.emit(&format!(
+                    "{} = call ptr @nyx_dict_{}(ptr {})",
+                    t, name, d.op
+                ));
+                Val { op: t, ty }
+            }
+            _ => {
+                // get: procura; se não achou, fica com o padrão
+                let k = self.expr(&args[0]);
+                let padrao = self.expr(&args[1]);
+                let slot = self.dict_call("find", &d.op, &k, None);
+                let lt = llty(&ty);
+                let vazio = self.new_tmp();
+                self.emit(&format!("{} = icmp eq ptr {}, null", vazio, slot));
+                let antes = self.cur_block.clone();
+                let tem = self.new_label("get_tem");
+                let fim = self.new_label("get_fim");
+                self.terminate(&format!("br i1 {}, label %{}, label %{}", vazio, fim, tem));
+                self.start_block(&tem);
+                let x = self.new_tmp();
+                self.emit(&format!("{} = load {}, ptr {}", x, lt, slot));
+                self.terminate(&format!("br label %{}", fim));
+                self.start_block(&fim);
+                self.emit(&format!(
+                    "{} = phi {} [ {}, %{} ], [ {}, %{} ]",
+                    t, lt, padrao.op, antes, x, tem
+                ));
+                Val { op: t, ty }
+            }
+        }
+    }
+
+    /// `x in coleção`: valor i1.
+    fn contains(&mut self, x: &Val, c: &Val) -> String {
+        let t = self.new_tmp();
+        match &c.ty {
+            Type::Dict(..) => {
+                let slot = self.dict_call("find", &c.op, x, None);
+                self.emit(&format!("{} = icmp ne ptr {}, null", t, slot));
+            }
+            Type::Str => {
+                let (p, n) = self.str_parts(c);
+                let (q, m) = self.str_parts(x);
+                self.emit(&format!(
+                    "{} = call i1 @nyx_str_contains(ptr {}, i64 {}, ptr {}, i64 {})",
+                    t, p, n, q, m
+                ));
+            }
+            _ => {
+                // lista: compara item por item até achar
+                let elem = c.ty.elem().unwrap().clone();
+                let lt = llty(&elem);
+                let (pn, n, dados) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
+                self.emit(&format!(
+                    "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
+                    pn, c.op
+                ));
+                self.emit(&format!("{} = load i64, ptr {}", n, pn));
+                self.emit(&format!("{} = load ptr, ptr {}", dados, c.op));
+                let antes = self.cur_block.clone();
+                let laco = self.new_label("in_laco");
+                let corpo = self.new_label("in_corpo");
+                let prox = self.new_label("in_prox");
+                let fim = self.new_label("in_fim");
+                let (i, i2) = (self.new_tmp(), self.new_tmp());
+                self.terminate(&format!("br label %{}", laco));
+                self.start_block(&laco);
+                self.emit(&format!(
+                    "{} = phi i64 [ 0, %{} ], [ {}, %{} ]",
+                    i, antes, i2, prox
+                ));
+                let acabou = self.new_tmp();
+                self.emit(&format!("{} = icmp sge i64 {}, {}", acabou, i, n));
+                self.terminate(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    acabou, fim, corpo
+                ));
+                self.start_block(&corpo);
+                let (p, item) = (self.new_tmp(), self.new_tmp());
+                self.emit(&format!(
+                    "{} = getelementptr {}, ptr {}, i64 {}",
+                    p, lt, dados, i
+                ));
+                self.emit(&format!("{} = load {}, ptr {}", item, lt, p));
+                let item = Val { op: item, ty: elem };
+                let igual = self.binary_vals(BinOp::Eq, item, x.clone(), Type::Bool);
+                let corpo_fim = self.cur_block.clone();
+                self.terminate(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    igual.op, fim, prox
+                ));
+                self.start_block(&prox);
+                self.emit(&format!("{} = add i64 {}, 1", i2, i));
+                self.terminate(&format!("br label %{}", laco));
+                self.start_block(&fim);
+                self.emit(&format!(
+                    "{} = phi i1 [ false, %{} ], [ true, %{} ]",
+                    t, laco, corpo_fim
+                ));
+            }
+        }
+        t
+    }
+
     /// Imprime um valor sem pular linha. Textos dentro de listas aparecem
     /// entre aspas (`repr`), como no Python: print(["a"]) mostra ['a'].
     fn print_value(&mut self, v: &Val, repr: bool) {
@@ -1211,7 +1425,7 @@ impl<'a> Gen<'a> {
                 };
                 self.emit(&format!("call void @{}(ptr {}, i64 {})", f, p, n));
             }
-            Type::List(_) | Type::Named(_) => {
+            Type::List(_) | Type::Named(_) | Type::Dict(..) => {
                 let f = self.printer(&v.ty);
                 self.emit(&format!("call void {}(ptr {})", f, v.op));
             }
@@ -1243,6 +1457,7 @@ impl<'a> Gen<'a> {
         match t {
             Type::Named(name) if self.enum_def(name).is_some() => self.enum_printer_body(name),
             Type::Named(name) => self.struct_printer_body(name),
+            Type::Dict(k, v) => self.dict_printer_body(k, v),
             _ => self.list_printer_body(t),
         }
         self.out.push_str("}\n\n");
@@ -1338,6 +1553,50 @@ impl<'a> Gen<'a> {
         self.terminate("ret void");
     }
 
+    /// {'a': 1, 'b': 2}: percorre as entradas em ordem de inserção.
+    fn dict_printer_body(&mut self, k: &Type, v: &Type) {
+        self.emit("call void @nyx_print_abre_chave()");
+        self.emit("%n = load i64, ptr %l");
+        self.terminate("br label %laco");
+        self.start_block("laco");
+        self.emit("%i = phi i64 [ 0, %entry ], [ %i2, %proximo ]");
+        self.emit("%acabou = icmp sge i64 %i, %n");
+        self.terminate("br i1 %acabou, label %fim, label %corpo");
+        self.start_block("corpo");
+        self.emit("%primeiro = icmp eq i64 %i, 0");
+        self.terminate("br i1 %primeiro, label %item, label %virgula");
+        self.start_block("virgula");
+        self.emit("call void @nyx_print_virgula()");
+        self.terminate("br label %item");
+        self.start_block("item");
+        for (f, t) in [("key", k), ("value", v)] {
+            let p = self.new_tmp();
+            let x = self.new_tmp();
+            self.emit(&format!(
+                "{} = call ptr @nyx_dict_{}_at(ptr %l, i64 %i)",
+                p, f
+            ));
+            self.emit(&format!("{} = load {}, ptr {}", x, llty(t), p));
+            self.print_value(
+                &Val {
+                    op: x,
+                    ty: t.clone(),
+                },
+                true,
+            );
+            if f == "key" {
+                self.emit("call void @nyx_print_dois_pontos()");
+            }
+        }
+        self.terminate("br label %proximo");
+        self.start_block("proximo");
+        self.emit("%i2 = add i64 %i, 1");
+        self.terminate("br label %laco");
+        self.start_block("fim");
+        self.emit("call void @nyx_print_fecha_chave()");
+        self.terminate("ret void");
+    }
+
     /// Mostra um texto fixo, guardado junto com os textos do programa.
     fn print_literal(&mut self, text: &str) {
         self.strings.push(text.to_string());
@@ -1397,6 +1656,15 @@ impl<'a> Gen<'a> {
     /// Conta entre dois valores já calculados (usada também por `l[i] += v`).
     fn binary_vals(&mut self, op: BinOp, a: Val, b: Val, ty: Type) -> Val {
         use BinOp::*;
+        if matches!(op, In | NotIn) {
+            let t = self.contains(&a, &b);
+            if op == In {
+                return Val { op: t, ty };
+            }
+            let n = self.new_tmp();
+            self.emit(&format!("{} = xor i1 {}, true", n, t));
+            return Val { op: n, ty };
+        }
         if a.ty == Type::Str {
             return self.str_binary(op, &a, &b);
         }
@@ -1576,6 +1844,9 @@ impl<'a> Gen<'a> {
             ("int", Type::F64) => self.emit(&format!("{} = fptosi double {} to i64", t, v.op)),
             ("float", Type::I64) => self.emit(&format!("{} = sitofp i64 {} to double", t, v.op)),
             ("str", Type::Str) => return v,
+            ("len", Type::Dict(..)) => {
+                self.emit(&format!("{} = load i64, ptr {}", t, v.op));
+            }
             ("len", Type::List(_)) => {
                 let pn = self.new_tmp();
                 self.emit(&format!(
