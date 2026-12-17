@@ -1,0 +1,110 @@
+# Enums e match.
+enum Token:
+    Numero(valor: int)
+    Nome(texto: str)
+    Mais
+    Menos
+
+func descreve(t: Token) -> str:
+    match t:
+        case Token.Numero(v):
+            return "número " + str(v)
+        case Token.Nome(s):
+            return "nome " + s
+        case Token.Mais | Token.Menos:
+            return "sinal"
+
+tokens = [Token.Numero(12), Token.Mais, Token.Nome("x"), Token.Menos]
+print(tokens)
+i = 0
+while i < len(tokens):
+    print(descreve(tokens[i]))
+    i += 1
+
+# um avaliador pequeno: soma e subtrai números
+func avalia(ts: list[Token]) -> int:
+    total = 0
+    sinal = 1
+    i = 0
+    while i < len(ts):
+        match ts[i]:
+            case Token.Numero(v):
+                total += sinal * v
+            case Token.Mais:
+                sinal = 1
+            case Token.Menos:
+                sinal = -1
+            case Token.Nome(_):
+                sinal = sinal
+        i += 1
+    return total
+
+print(avalia([Token.Numero(10), Token.Menos, Token.Numero(3), Token.Mais, Token.Numero(1)]))
+
+# match com int, str e bool
+func tipo_char(c: str) -> str:
+    match c:
+        case "a" | "e" | "i" | "o" | "u":
+            return "vogal"
+        case " ":
+            return "espaço"
+        case _:
+            return "outro"
+
+print(tipo_char("e"), tipo_char(" "), tipo_char("z"))
+
+func nome_dia(n: int) -> str:
+    match n:
+        case 0:
+            return "domingo"
+        case 6:
+            return "sábado"
+        case -1:
+            return "inválido"
+        case _:
+            return "dia útil"
+
+print(nome_dia(0), nome_dia(3), nome_dia(6), nome_dia(-1))
+
+match 2 > 1:
+    case true:
+        print("verdade")
+    case false:
+        print("mentira")
+
+# enum dentro de struct, árvore de expressões e campos ignorados
+enum Expr:
+    Num(v: int)
+    Soma(a: Expr, b: Expr)
+    Mult(a: Expr, b: Expr)
+
+func calc(e: Expr) -> int:
+    match e:
+        case Expr.Num(v):
+            return v
+        case Expr.Soma(a, b):
+            return calc(a) + calc(b)
+        case Expr.Mult(a, b):
+            return calc(a) * calc(b)
+
+arvore = Expr.Soma(Expr.Num(2), Expr.Mult(Expr.Num(3), Expr.Num(4)))
+print(calc(arvore))
+print(arvore)
+
+func eh_soma(e: Expr) -> bool:
+    match e:
+        case Expr.Soma(_, _):
+            return true
+        case Expr.Num:
+            return false
+        case _:
+            return false
+
+print(eh_soma(arvore), eh_soma(Expr.Num(1)))
+
+struct Simbolo:
+    tok: Token
+    linha: int
+
+s = Simbolo(Token.Nome("fib"), 3)
+print(s)

@@ -28,6 +28,7 @@ linguagem funcionar de ponta a ponta. Ela vai crescer junto com o NyxOS.
 | `str`   | texto UTF-8 (veja [Textos](#textos)) | `"olá"`          |
 | `list[T]` | lista de itens do tipo T (veja [Listas](#listas)) | `[1, 2, 3]` |
 | struct  | campos com nome (veja [Structs](#structs)) | `Ponto(1, 2)` |
+| enum    | uma entre várias variantes (veja [Enums e match](#enums-e-match)) | `Token.Mais` |
 
 Não existe conversão automática entre `int` e `float`. Para converter:
 `float(x)` e `int(y)` (este último corta as casas decimais).
@@ -244,6 +245,52 @@ print(p)                # Ponto(x=10, y=7)
   ```
 - Ainda não existem métodos em structs, valores padrão nem `==` entre structs.
 
+## Enums e match
+
+Um enum é um valor que é **uma** entre várias variantes. Cada variante pode
+guardar campos (como no Rust):
+
+```nyx
+enum Token:
+    Numero(valor: int)
+    Nome(texto: str)
+    Mais
+
+t = Token.Numero(3)     # variante com campos
+m = Token.Mais          # variante sem campos
+print(t)                # Token.Numero(valor=3)
+```
+
+Os campos de um enum são lidos com `match`, que testa os `case` em ordem e
+roda o primeiro que combinar (como no Python 3.10):
+
+```nyx
+match t:
+    case Token.Numero(v):           # v recebe o campo valor
+        print(v)
+    case Token.Nome(_):             # _ ignora o campo
+        print("nome")
+    case Token.Mais:
+        print("+")
+```
+
+- Com um enum, o `match` precisa cobrir **todas** as variantes ou ter um
+  `case _` no fim. Esquecer um caso é erro de compilação:
+  `o match não cobre Token.Mais (escreva esses casos ou um 'case _')`.
+- `match` também funciona com `int`, `str` e `bool`, e `|` junta padrões:
+
+  ```nyx
+  match c:
+      case "a" | "e" | "i" | "o" | "u":
+          print("vogal")
+      case _:
+          print("outra")
+  ```
+- Um enum pode guardar ele mesmo, o que permite árvores:
+  `Soma(a: Expr, b: Expr)`.
+- Variantes sem campos não usam memória nova: são uma constante só. O
+  `match` vira um salto direto para o caso certo (`switch`).
+
 ## Funções embutidas
 
 | Função       | O que faz                                                    |
@@ -260,7 +307,7 @@ print(p)                # Ponto(x=10, y=7)
 
 ## Fora da v0 (próximas versões)
 
-Enums com `match`, dicionários, leitura de arquivos,
+Dicionários, leitura de arquivos,
 liberação de memória, módulos, ponteiros e acesso direto
 à memória, assembly embutido, chamada de funções C (FFI), concorrência, e
 compilação sem sistema operacional por baixo (para o NyxOS).

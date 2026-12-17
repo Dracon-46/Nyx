@@ -1,0 +1,6 @@
+enum T:
+    A(v: int)
+    B
+    C
+t = T.A(1)
+print(t.v)

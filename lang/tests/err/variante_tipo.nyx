@@ -1,0 +1,5 @@
+enum T:
+    A(v: int)
+    B
+    C
+t = T.A("x")

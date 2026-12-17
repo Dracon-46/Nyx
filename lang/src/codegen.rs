@@ -56,6 +56,29 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
             fields.join(", ")
         );
     }
+    // Cada variante de enum: a etiqueta (qual variante é) e os campos dela.
+    // Variantes sem campos são uma constante só, que todos compartilham.
+    for en in &checked.enums {
+        for (k, (v, fields)) in en.variants.iter().enumerate() {
+            let mut tys = vec!["i64"];
+            tys.extend(fields.iter().map(|(_, t)| llty(t)));
+            let _ = writeln!(
+                ir,
+                "{} = type {{ {} }}",
+                variant_ty(&en.name, v),
+                tys.join(", ")
+            );
+            if fields.is_empty() {
+                let _ = writeln!(
+                    ir,
+                    "{} = private unnamed_addr constant {} {{ i64 {} }}",
+                    variant_const(&en.name, v),
+                    variant_ty(&en.name, v),
+                    k
+                );
+            }
+        }
+    }
     ir.push_str(HELPERS);
     ir.push_str(&g.printer_code);
     ir.push('\n');
@@ -328,7 +351,7 @@ fn llty(t: &Type) -> &'static str {
         Type::F64 => "double",
         Type::Bool => "i1",
         Type::Str => "%nyx.str",
-        Type::List(_) | Type::Struct(_) => "ptr",
+        Type::List(_) | Type::Named(_) => "ptr",
         Type::Unit => "void",
     }
 }
@@ -339,7 +362,7 @@ fn zero(t: &Type) -> &'static str {
         Type::F64 => "0.0",
         Type::Bool => "false",
         Type::Str => "zeroinitializer",
-        Type::List(_) | Type::Struct(_) => "null",
+        Type::List(_) | Type::Named(_) => "null",
         Type::Unit => "",
     }
 }
@@ -356,6 +379,16 @@ fn item_size(t: &Type) -> usize {
 /// Nome da função que imprime uma lista deste tipo: "nyx_print<list[int]>".
 fn printer_symbol(t: &Type) -> String {
     format!("@\"nyx_print<{}>\"", t)
+}
+
+/// Tipo do LLVM de uma variante: %"enum.Token.Numero".
+fn variant_ty(en: &str, v: &str) -> String {
+    format!("%\"enum.{}.{}\"", en, v)
+}
+
+/// Constante de uma variante sem campos: @"enum.Token.Mais".
+fn variant_const(en: &str, v: &str) -> String {
+    format!("@\"enum.{}.{}\"", en, v)
 }
 
 /// Tipo do LLVM com os campos da struct: %"struct.Ponto".
@@ -394,6 +427,10 @@ fn stmt_calls(s: &Stmt, name: &str, targets: &Targets) -> bool {
             .any(|x| expr_calls(x, name, targets)),
         StmtKind::FieldAssign { target, value, .. } => {
             expr_calls(target, name, targets) || expr_calls(value, name, targets)
+        }
+        StmtKind::Match { value, cases } => {
+            expr_calls(value, name, targets)
+                || cases.iter().any(|c| calls_itself(&c.body, name, targets))
         }
         StmtKind::If {
             branches,
@@ -648,6 +685,7 @@ impl<'a> Gen<'a> {
                 op,
                 value,
             } => self.field_assign(target, field, *op, value),
+            StmtKind::Match { value, cases } => self.match_stmt(value, cases),
             StmtKind::If {
                 branches,
                 else_body,
@@ -797,6 +835,12 @@ impl<'a> Gen<'a> {
                 Val { op: t, ty }
             }
             ExprKind::List(items) => self.list_literal(items, ty),
+            ExprKind::Field(..) if self.checked.variants.contains_key(&e.id) => {
+                self.make_variant(e.id, &[], ty)
+            }
+            ExprKind::Method(_, _, args) if self.checked.variants.contains_key(&e.id) => {
+                self.make_variant(e.id, args, ty)
+            }
             ExprKind::Method(obj, name, args) => self.method(obj, name, args, ty, e.line),
             ExprKind::Field(obj, field) => {
                 let s = self.expr(obj);
@@ -806,6 +850,154 @@ impl<'a> Gen<'a> {
                 Val { op: t, ty }
             }
         }
+    }
+
+    /// Variantes do enum `name`.
+    fn enum_def(&self, name: &str) -> Option<&'a EnumDef> {
+        self.checked.enums.iter().find(|en| en.name == name)
+    }
+
+    /// Token.Mais (a constante) ou Token.Numero(3) (memória nova com a
+    /// etiqueta e os campos).
+    fn make_variant(&mut self, id: usize, args: &[Expr], ty: Type) -> Val {
+        let (en, k) = self.checked.variants[&id].clone();
+        let v = &self.enum_def(&en).unwrap().variants[k].0;
+        if args.is_empty() {
+            return Val {
+                op: variant_const(&en, v),
+                ty,
+            };
+        }
+        let vt = variant_ty(&en, v);
+        let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
+        let fim = self.new_tmp();
+        let tam = self.new_tmp();
+        let p = self.new_tmp();
+        self.emit(&format!("{} = getelementptr {}, ptr null, i32 1", fim, vt));
+        self.emit(&format!("{} = ptrtoint ptr {} to i64", tam, fim));
+        self.emit(&format!("{} = call ptr @malloc(i64 {})", p, tam));
+        // a etiqueta fica no começo: o mesmo lugar em todas as variantes
+        self.emit(&format!("store i64 {}, ptr {}", k, p));
+        for (i, val) in vals.iter().enumerate() {
+            let f = self.new_tmp();
+            self.emit(&format!(
+                "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
+                f,
+                vt,
+                p,
+                i + 1
+            ));
+            self.emit(&format!("store {} {}, ptr {}", llty(&val.ty), val.op, f));
+        }
+        Val { op: p, ty }
+    }
+
+    /// match: testa os casos em ordem; o primeiro que combina roda e sai.
+    /// Com enum, compara a etiqueta (um número); o LLVM transforma a fila de
+    /// comparações num `switch`, que pula direto para o caso certo.
+    fn match_stmt(&mut self, value: &Expr, cases: &[Case]) {
+        let v = self.expr(value);
+        let en = match &v.ty {
+            Type::Named(n) => self.enum_def(n),
+            _ => None,
+        };
+        let tag = en.map(|_| {
+            let t = self.new_tmp();
+            self.emit(&format!("{} = load i64, ptr {}", t, v.op));
+            t
+        });
+        let end = self.new_label("fim_match");
+        for case in cases {
+            let body = self.new_label("caso");
+            let next = self.new_label("proximo");
+            if case.pats.iter().any(|p| matches!(p, Pattern::Any)) {
+                self.terminate(&format!("br label %{}", body));
+            } else {
+                let mut cond: Option<String> = None;
+                for pat in &case.pats {
+                    let test = self.pattern_test(&v, tag.as_deref(), en, pat);
+                    cond = Some(match cond {
+                        None => test,
+                        Some(c) => {
+                            let t = self.new_tmp();
+                            self.emit(&format!("{} = or i1 {}, {}", t, c, test));
+                            t
+                        }
+                    });
+                }
+                self.terminate(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    cond.unwrap(),
+                    body,
+                    next
+                ));
+            }
+            self.start_block(&body);
+            // case Token.Numero(v): copia os campos para as variáveis
+            if let [Pattern::Variant { variant, binds, .. }] = case.pats.as_slice() {
+                let en = en.unwrap();
+                let vt = variant_ty(&en.name, variant);
+                let fields = &en.variants.iter().find(|x| x.0 == *variant).unwrap().1;
+                for (i, (b, (_, ft))) in binds.iter().zip(fields).enumerate() {
+                    if b == "_" {
+                        continue;
+                    }
+                    let p = self.new_tmp();
+                    let x = self.new_tmp();
+                    self.emit(&format!(
+                        "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
+                        p,
+                        vt,
+                        v.op,
+                        i + 1
+                    ));
+                    self.emit(&format!("{} = load {}, ptr {}", x, llty(ft), p));
+                    let slot = self.vars[b].0.clone();
+                    self.emit(&format!("store {} {}, ptr {}", llty(ft), x, slot));
+                }
+            }
+            self.block(&case.body);
+            self.branch_to(&end);
+            self.start_block(&next);
+        }
+        self.branch_to(&end);
+        self.start_block(&end);
+    }
+
+    /// Valor i1: o valor do match combina com este padrão?
+    fn pattern_test(
+        &mut self,
+        v: &Val,
+        tag: Option<&str>,
+        en: Option<&EnumDef>,
+        pat: &Pattern,
+    ) -> String {
+        let t = self.new_tmp();
+        match pat {
+            Pattern::Int(n) => self.emit(&format!("{} = icmp eq i64 {}, {}", t, v.op, n)),
+            Pattern::Bool(b) => self.emit(&format!("{} = icmp eq i1 {}, {}", t, v.op, b)),
+            Pattern::Str(s) => {
+                self.strings.push(s.clone());
+                self.emit(&format!(
+                    "{} = call i1 @nyx_str_eq(%nyx.str {}, %nyx.str {{ ptr @.str.{}, i64 {} }})",
+                    t,
+                    v.op,
+                    self.strings.len() - 1,
+                    s.len()
+                ));
+            }
+            Pattern::Variant { variant, .. } => {
+                let k = en
+                    .unwrap()
+                    .variants
+                    .iter()
+                    .position(|x| x.0 == *variant)
+                    .unwrap();
+                self.emit(&format!("{} = icmp eq i64 {}, {}", t, tag.unwrap(), k));
+            }
+            Pattern::Any => unreachable!("tratado em match_stmt"),
+        }
+        t
     }
 
     /// Posição e tipo do campo `field` da struct `name`.
@@ -822,7 +1014,7 @@ impl<'a> Gen<'a> {
 
     /// Endereço do campo `field` dentro da struct `s`.
     fn field_slot(&mut self, s: &Val, field: &str) -> String {
-        let Type::Struct(name) = &s.ty else {
+        let Type::Named(name) = &s.ty else {
             unreachable!("o verificador garante que é uma struct")
         };
         let (k, _) = self.field_info(name, field);
@@ -872,7 +1064,7 @@ impl<'a> Gen<'a> {
         };
         let s = self.expr(target);
         let slot = self.field_slot(&s, field);
-        let Type::Struct(name) = &s.ty else {
+        let Type::Named(name) = &s.ty else {
             unreachable!()
         };
         let (_, ft) = self.field_info(name, field);
@@ -1019,7 +1211,7 @@ impl<'a> Gen<'a> {
                 };
                 self.emit(&format!("call void @{}(ptr {}, i64 {})", f, p, n));
             }
-            Type::List(_) | Type::Struct(_) => {
+            Type::List(_) | Type::Named(_) => {
                 let f = self.printer(&v.ty);
                 self.emit(&format!("call void {}(ptr {})", f, v.op));
             }
@@ -1049,7 +1241,8 @@ impl<'a> Gen<'a> {
         let _ = writeln!(self.out, "define internal void {}(ptr %l) {{", symbol);
         self.start_block("entry");
         match t {
-            Type::Struct(name) => self.struct_printer_body(name),
+            Type::Named(name) if self.enum_def(name).is_some() => self.enum_printer_body(name),
+            Type::Named(name) => self.struct_printer_body(name),
             _ => self.list_printer_body(t),
         }
         self.out.push_str("}\n\n");
@@ -1096,6 +1289,52 @@ impl<'a> Gen<'a> {
             self.print_literal(&format!("{}(", name));
         }
         self.print_literal(")");
+        self.terminate("ret void");
+    }
+
+    /// Token.Mais, ou Token.Numero(valor=3): olha a etiqueta e imprime a
+    /// variante certa.
+    fn enum_printer_body(&mut self, name: &str) {
+        let en = self.enum_def(name).unwrap();
+        self.emit("%tag = load i64, ptr %l");
+        for (k, (v, fields)) in en.variants.iter().enumerate() {
+            let yes = format!("v{}", k);
+            let no = format!("n{}", k);
+            let c = self.new_tmp();
+            self.emit(&format!("{} = icmp eq i64 %tag, {}", c, k));
+            self.terminate(&format!("br i1 {}, label %{}, label %{}", c, yes, no));
+            self.start_block(&yes);
+            if fields.is_empty() {
+                self.print_literal(&format!("{}.{}", name, v));
+            }
+            for (i, (field, ft)) in fields.iter().enumerate() {
+                let before = if i == 0 {
+                    format!("{}.{}(", name, v)
+                } else {
+                    ", ".to_string()
+                };
+                self.print_literal(&format!("{}{}=", before, field));
+                let p = self.new_tmp();
+                let x = self.new_tmp();
+                self.emit(&format!(
+                    "{} = getelementptr {}, ptr %l, i32 0, i32 {}",
+                    p,
+                    variant_ty(name, v),
+                    i + 1
+                ));
+                self.emit(&format!("{} = load {}, ptr {}", x, llty(ft), p));
+                let x = Val {
+                    op: x,
+                    ty: ft.clone(),
+                };
+                self.print_value(&x, true);
+            }
+            if !fields.is_empty() {
+                self.print_literal(")");
+            }
+            self.terminate("ret void");
+            self.start_block(&no);
+        }
         self.terminate("ret void");
     }
 

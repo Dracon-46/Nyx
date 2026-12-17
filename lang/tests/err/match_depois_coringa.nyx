@@ -1,0 +1,10 @@
+enum T:
+    A(v: int)
+    B
+    C
+t = T.B
+match t:
+    case _:
+        print(1)
+    case T.A(v):
+        print(v)
