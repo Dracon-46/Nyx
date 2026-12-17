@@ -11,6 +11,9 @@ linguagem funcionar de ponta a ponta. Ela vai crescer junto com o NyxOS.
 3. **Versátil:** o mesmo código serve para um script simples e, nas próximas
    versões, para o núcleo de um sistema operacional (acesso a memória e assembly
    só quando pedido explicitamente).
+4. **Segura:** nenhuma operação tem resultado indefinido. O que daria errado em
+   silêncio em C (índice fora da lista, conta que estoura, divisão por zero)
+   para o programa com a linha do erro. Veja [Segurança](#segurança).
 
 ## Comentários
 
@@ -118,8 +121,13 @@ Dentro de chaves, comandos podem ser separados por quebra de linha ou `;`.
 - `**` agrupa da direita para a esquerda (`2 ** 3 ** 2` = 512) e vem antes do
   sinal (`-2 ** 2` = -4). Entre `int`, expoente negativo dá 0, a não ser com
   base 1 ou -1.
-- `<<` e `>>` usam só os 6 bits de baixo da quantidade (0 a 63): `1 << 64` = 1.
+- `<<` e `>>` deslocam de 0 a 63 bits; outra quantidade para o programa.
   `>>` mantém o sinal: `-16 >> 2` = -4.
+- Contas com `int` que não cabem em 64 bits (de -9223372036854775808 a
+  9223372036854775807) param o programa com "estouro de int", em vez de dar um
+  número errado. Vale para `+ - * / // % ** <<` e para o `-x`.
+- Dividir `int` por zero (`/`, `//` ou `%`) para o programa. Com `float`, o
+  resultado segue o padrão IEEE: `1.0 / 0.0` é `inf` e `0.0 / 0.0` é `nan`.
 - `x += 1` é o mesmo que `x = x + 1`, e vale igual para os outros compostos.
 - `and` e `or` só avaliam o lado direito quando necessário.
 
@@ -396,7 +404,7 @@ match t:
 | `read_file(caminho)` | o arquivo inteiro, como `str`                        |
 | `write_file(caminho, texto)` | cria ou substitui o arquivo com o texto      |
 | `args()`     | argumentos da linha de comando (`list[str]`), sem o nome do programa |
-| `run(comando)` | roda um comando no terminal do sistema e devolve o código de saída |
+| `run(comando)` | roda um comando no terminal do sistema e devolve o código de saída (veja [Segurança](#segurança)) |
 | `exit(codigo)` | encerra o programa com esse código (0 = deu certo)         |
 
 `int("12a")`, `chr(-1)`, `ord("ab")`, `byte("ab", 5)` e `read_file` de um arquivo que não
@@ -406,6 +414,38 @@ Com `nyx run`, o que vem depois do arquivo vai para o programa:
 `nyx run conta.nyx 1 2` faz `args()` valer `['1', '2']`. Argumentos,
 caminhos e comandos são UTF-8 em todos os sistemas (no Windows, o runtime
 converte de e para o UTF-16 do sistema).
+
+## Segurança
+
+A Nyx não deixa um programa fazer algo que não foi escrito nele. Tudo que em
+C teria resultado indefinido (e poderia ser explorado por quem controla a
+entrada do programa) para o programa com uma mensagem e o código de saída 1:
+
+- **Memória:** índices de textos e listas são conferidos; não existe ponteiro
+  solto nem memória liberada duas vezes (na v0 a memória não é liberada).
+  Falta de memória para o programa.
+- **Valores:** toda variável tem valor antes de ser usada, e uma função que
+  devolve um valor não pode chegar ao fim sem `return` (erros de compilação).
+- **Contas:** estouro de `int`, divisão por zero, deslocamento fora de 0 a 63
+  e `int(x)` de um `float` que não cabe (ou `nan`) param o programa.
+- **Pilha:** recursão funda demais para o programa com "a pilha estourou".
+- **Dicionários:** o hash das chaves (SipHash-1-3) usa uma chave secreta
+  sorteada a cada execução. Quem escolhe as chaves (lidas de um arquivo, por
+  exemplo) não consegue fazer todas caírem no mesmo lugar da tabela e deixar
+  o programa lento (ataque HashDoS). A ordem dos itens continua sendo a de
+  inserção.
+- **Textos de fora:** caminhos e comandos com o caractere `\0` são recusados
+  (ele cortaria o texto: `"a.txt\0.png"` abriria `a.txt`). Textos que
+  aparecem em mensagens de erro têm os caracteres de controle escapados, para
+  não mandarem comandos ao terminal.
+- **Executável:** o clang gera o programa com proteção da pilha e, no Linux,
+  com PIE, RELRO, pilha não executável e proteção contra saltos (CET). No
+  Windows, ASLR e DEP já vêm ligados.
+
+Cuidado com `run(comando)`: o comando passa pelo terminal do sistema (`sh` no
+Linux e no macOS, `cmd` no Windows). Montar o comando com um texto vindo de
+fora (`run("cat " + nome)`) deixa quem escolhe o texto rodar outros comandos
+(`nome = "x; rm -rf ~"`). Use `run` só com comandos que o programa controla.
 
 ## Fora da v0 (próximas versões)
 

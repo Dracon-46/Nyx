@@ -1,0 +1,9 @@
+struct P:
+    x: int
+
+func acha(l: list[P], x: int) -> P:
+    for p in l:
+        if p.x == x:
+            return p
+
+print(acha([], 1).x)

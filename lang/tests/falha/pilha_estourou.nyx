@@ -1,0 +1,7 @@
+# Recursão sem fim: a pilha estoura e o programa para com uma mensagem.
+func desce(n: int, l: list[int]) -> int:
+    l.append(n)
+    r = desce(n + 1, l)
+    return r + l[n]
+
+print(desce(0, []))

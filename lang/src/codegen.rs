@@ -28,6 +28,7 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
         self_call: None,
         printers: HashSet::new(),
         printer_code: String::new(),
+        pure: crate::pure::pure_functions(checked),
     };
     let mut body = String::new();
     for f in &checked.fns {
@@ -128,6 +129,15 @@ declare void @nyx_erro_indice(i64, i64, i64) noreturn cold
 declare void @nyx_erro_indice_lista(i64, i64, i64) noreturn cold
 declare void @nyx_erro_pop_vazia(i64) noreturn cold
 declare void @nyx_erro_range_passo(i64) noreturn cold
+; As funções de erro das contas encerram o programa e nunca voltam. Para o
+; código gerado elas não mexem em memória nenhuma (memory(none)): assim uma
+; função que só faz contas continua pura para o LLVM, que pode juntar
+; chamadas repetidas a ela (fib(n-2) calculado uma vez só). A conferência
+; continua acontecendo; o que muda é só o que o otimizador pode supor.
+declare void @nyx_erro_estouro(i64) noreturn cold nounwind memory(none)
+declare void @nyx_erro_divisao_zero(i64) noreturn cold nounwind memory(none)
+declare void @nyx_erro_deslocamento(i64, i64) noreturn cold nounwind memory(none)
+declare void @nyx_erro_float_int(double, i64) noreturn cold nounwind memory(none)
 declare ptr @nyx_list_new(i64, i64)
 declare void @nyx_list_grow(ptr, i64) cold
 declare void @nyx_print_abre()
@@ -139,7 +149,7 @@ declare ptr @nyx_args()
 declare void @nyx_read_file(ptr, i64, i64, ptr)
 declare void @nyx_write_file(ptr, i64, ptr, i64, i64)
 declare void @nyx_exit(i64) noreturn
-declare i64 @nyx_run(ptr, i64)
+declare i64 @nyx_run(ptr, i64, i64)
 declare void @nyx_print_abre_chave()
 declare void @nyx_print_fecha_chave()
 declare void @nyx_print_dois_pontos()
@@ -155,13 +165,16 @@ declare ptr @nyx_dict_value_at(ptr, i64)
 declare ptr @nyx_dict_keys(ptr)
 declare ptr @nyx_dict_values(ptr)
 declare zeroext i1 @nyx_str_contains(ptr, i64, ptr, i64)
-declare ptr @malloc(i64)
+declare ptr @nyx_aloca(i64)
 declare i32 @memcmp(ptr, ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare i64 @llvm.smax.i64(i64, i64)
 declare i64 @llvm.smin.i64(i64, i64)
 declare double @llvm.pow.f64(double, double)
 declare double @llvm.floor.f64(double)
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 ";
 
 /// Funções auxiliares dos operadores que não viram uma instrução só.
@@ -176,7 +189,7 @@ entry:
   %pb = extractvalue %nyx.str %b, 0
   %nb = extractvalue %nyx.str %b, 1
   %n = add i64 %na, %nb
-  %p = call ptr @malloc(i64 %n)
+  %p = call ptr @nyx_aloca(i64 %n)
   call void @llvm.memcpy.p0.p0.i64(ptr %p, ptr %pa, i64 %na, i1 false)
   %meio = getelementptr i8, ptr %p, i64 %na
   call void @llvm.memcpy.p0.p0.i64(ptr %meio, ptr %pb, i64 %nb, i1 false)
@@ -338,10 +351,209 @@ ok:
   ret ptr %q
 }
 
+; Contas com int que conferem o resultado. Um int tem 64 bits: quando a conta
+; não cabe neles, o programa para com a linha do erro, em vez de dar um número
+; errado em silêncio (como fazem o C e o Rust compilado em modo release).
+; O LLVM tira a conferência quando prova que a conta cabe (i + 1 com i < n).
+; Duas formas de cada conta:
+; - @nyx_add_i64: entre duas variáveis. O resultado sai do próprio intrínseco
+;   (uma conta só na máquina: add e jo).
+; - @nyx_addk_i64: com um número fixo (n - 1, i * 7). O intrínseco só dá o
+;   aviso de estouro e o resultado é um add nsw ("sem estouro com sinal"),
+;   verdade porque o estouro já foi descartado. Com o nsw, o LLVM simplifica
+;   cedo: (n - 1) - 2 vira n - 3, e chamadas iguais a funções puras são
+;   juntadas. Com um número fixo, o LLVM junta a conferência e a conta.
+define internal i64 @nyx_add_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)
+  %v = extractvalue { i64, i1 } %r, 0
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  ret i64 %v
+}
+
+define internal i64 @nyx_addk_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  %v = add nsw i64 %a, %b
+  ret i64 %v
+}
+
+define internal i64 @nyx_sub_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %a, i64 %b)
+  %v = extractvalue { i64, i1 } %r, 0
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  ret i64 %v
+}
+
+define internal i64 @nyx_subk_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %a, i64 %b)
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  %v = sub nsw i64 %a, %b
+  ret i64 %v
+}
+
+define internal i64 @nyx_mul_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %a, i64 %b)
+  %v = extractvalue { i64, i1 } %r, 0
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  ret i64 %v
+}
+
+define internal i64 @nyx_mulk_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %r = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %a, i64 %b)
+  %estourou = extractvalue { i64, i1 } %r, 1
+  br i1 %estourou, label %erro, label %ok
+erro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  %v = mul nsw i64 %a, %b
+  ret i64 %v
+}
+
+; Confere o divisor antes de dividir. No LLVM, dividir por zero e dividir o
+; menor int por -1 (o resultado não cabe) não têm resultado definido: o
+; programa poderia fazer qualquer coisa.
+define internal void @nyx_confere_divisao(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %zero = icmp eq i64 %b, 0
+  br i1 %zero, label %erro_zero, label %ve_estouro
+erro_zero:
+  call void @nyx_erro_divisao_zero(i64 %linha)
+  unreachable
+ve_estouro:
+  %menor = icmp eq i64 %a, -9223372036854775808
+  %menos_um = icmp eq i64 %b, -1
+  %estourou = and i1 %menor, %menos_um
+  br i1 %estourou, label %erro_estouro, label %ok
+erro_estouro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  ret void
+}
+
+define internal i64 @nyx_div_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  call void @nyx_confere_divisao(i64 %a, i64 %b, i64 %linha)
+  %q = sdiv i64 %a, %b
+  ret i64 %q
+}
+
+; O resto de qualquer número por -1 é 0. O srem do menor int por -1 não tem
+; resultado definido no LLVM, então -1 é tratado antes.
+define internal i64 @nyx_rem_i64(i64 %a, i64 %b, i64 %linha) {
+entry:
+  %zero = icmp eq i64 %b, 0
+  br i1 %zero, label %erro, label %ve_menos_um
+erro:
+  call void @nyx_erro_divisao_zero(i64 %linha)
+  unreachable
+ve_menos_um:
+  %menos_um = icmp eq i64 %b, -1
+  br i1 %menos_um, label %fim, label %divide
+divide:
+  %r = srem i64 %a, %b
+  br label %fim
+fim:
+  %res = phi i64 [ 0, %ve_menos_um ], [ %r, %divide ]
+  ret i64 %res
+}
+
+; -x: o menor int não tem oposto que caiba em 64 bits.
+define internal i64 @nyx_neg_i64(i64 %a, i64 %linha) {
+entry:
+  %r = call i64 @nyx_sub_i64(i64 0, i64 %a, i64 %linha)
+  ret i64 %r
+}
+
+; a << n e a >> n: n tem que ir de 0 a 63 (o int tem 64 bits). No <<, os bits
+; que saem pela esquerda têm que ser só cópias do sinal; senão o resultado
+; não cabe e é estouro, como no a * 2 ** n.
+define internal i64 @nyx_shl_i64(i64 %a, i64 %n, i64 %linha) {
+entry:
+  %dentro = icmp ult i64 %n, 64
+  br i1 %dentro, label %desloca, label %erro_n
+erro_n:
+  call void @nyx_erro_deslocamento(i64 %n, i64 %linha)
+  unreachable
+desloca:
+  %r = shl i64 %a, %n
+  %volta = ashr i64 %r, %n
+  %cabe = icmp eq i64 %volta, %a
+  br i1 %cabe, label %ok, label %erro_estouro
+erro_estouro:
+  call void @nyx_erro_estouro(i64 %linha)
+  unreachable
+ok:
+  ret i64 %r
+}
+
+define internal i64 @nyx_shr_i64(i64 %a, i64 %n, i64 %linha) {
+entry:
+  %dentro = icmp ult i64 %n, 64
+  br i1 %dentro, label %ok, label %erro
+erro:
+  call void @nyx_erro_deslocamento(i64 %n, i64 %linha)
+  unreachable
+ok:
+  %r = ashr i64 %a, %n
+  ret i64 %r
+}
+
+; int(x) com float: corta as casas. NaN, infinito e números fora do int
+; param o programa (no LLVM, converter esses valores não tem resultado definido).
+define internal i64 @nyx_f64_to_i64(double %v, i64 %linha) {
+entry:
+  ; comparações "ordenadas" (oge, olt) dão false com NaN
+  %acima = fcmp oge double %v, -9.223372036854775808e18
+  %abaixo = fcmp olt double %v, 9.223372036854775808e18
+  %cabe = and i1 %acima, %abaixo
+  br i1 %cabe, label %ok, label %erro
+erro:
+  call void @nyx_erro_float_int(double %v, i64 %linha)
+  unreachable
+ok:
+  %r = fptosi double %v to i64
+  ret i64 %r
+}
+
 ; b ** e com inteiros: potência por quadrados (13 = 1101 em binário,
 ; então 3 ** 13 = 3^1 * 3^4 * 3^8). Expoente negativo: 1 e -1 dão 1 ou -1,
-; o resto dá 0 (o valor de verdade fica entre 0 e 1).
-define internal i64 @nyx_pow_i64(i64 %b, i64 %e) {
+; o resto dá 0 (o valor de verdade fica entre 0 e 1). As multiplicações
+; conferem estouro; a base só é elevada ao quadrado se ainda faltar expoente,
+; para não acusar estouro numa conta que não seria usada.
+define internal i64 @nyx_pow_i64(i64 %b, i64 %e, i64 %linha) {
 entry:
   %negativo = icmp slt i64 %e, 0
   br i1 %negativo, label %exp_negativo, label %laco
@@ -354,26 +566,36 @@ exp_negativo:
   %r2 = select i1 %eh_um, i64 1, i64 %r1
   ret i64 %r2
 laco:
-  %res = phi i64 [ 1, %entry ], [ %res2, %passo ]
-  %base = phi i64 [ %b, %entry ], [ %base2, %passo ]
-  %exp = phi i64 [ %e, %entry ], [ %exp2, %passo ]
+  %res = phi i64 [ 1, %entry ], [ %res2, %quadrado ]
+  %base = phi i64 [ %b, %entry ], [ %base2, %quadrado ]
+  %exp = phi i64 [ %e, %entry ], [ %exp2, %quadrado ]
   %acabou = icmp eq i64 %exp, 0
   br i1 %acabou, label %fim, label %passo
 passo:
   %bit = trunc i64 %exp to i1
-  %vezes = mul i64 %res, %base
-  %res2 = select i1 %bit, i64 %vezes, i64 %res
-  %base2 = mul i64 %base, %base
+  br i1 %bit, label %multiplica, label %depois
+multiplica:
+  %vezes = call i64 @nyx_mul_i64(i64 %res, i64 %base, i64 %linha)
+  br label %depois
+depois:
+  %res2 = phi i64 [ %res, %passo ], [ %vezes, %multiplica ]
   %exp2 = lshr i64 %exp, 1
+  %falta = icmp ne i64 %exp2, 0
+  br i1 %falta, label %quadrado, label %fim2
+quadrado:
+  %base2 = call i64 @nyx_mul_i64(i64 %base, i64 %base, i64 %linha)
   br label %laco
+fim2:
+  ret i64 %res2
 fim:
   ret i64 %res
 }
 
 ; a // b com inteiros: divide arredondando para baixo. O sdiv corta as casas
 ; (-7 / 2 = -3); se sobrou resto e os sinais são diferentes, tira 1 (-4).
-define internal i64 @nyx_floordiv_i64(i64 %a, i64 %b) {
+define internal i64 @nyx_floordiv_i64(i64 %a, i64 %b, i64 %linha) {
 entry:
+  call void @nyx_confere_divisao(i64 %a, i64 %b, i64 %linha)
   %q = sdiv i64 %a, %b
   %r = srem i64 %a, %b
   %tem_resto = icmp ne i64 %r, 0
@@ -546,6 +768,8 @@ struct Val {
 }
 
 struct Gen<'a> {
+    /// Funções puras (só contas com int, float e bool): veja pure.rs.
+    pure: HashSet<String>,
     checked: &'a Checked,
     out: String,
     strings: Vec<String>,
@@ -663,12 +887,20 @@ impl<'a> Gen<'a> {
             .collect();
         // internal: só o próprio programa chama esta função, o que libera o
         // otimizador para colar, mudar ou apagar a função.
+        // nounwind: a Nyx não tem exceções; nada sai de uma função pulando.
+        // memory(none): a função é pura (pure.rs).
+        let attrs = if self.pure.contains(&f.name) {
+            "nounwind memory(none)"
+        } else {
+            "nounwind"
+        };
         let _ = writeln!(
             self.out,
-            "define internal {} {}({}) {{",
+            "define internal {} {}({}) {} {{",
             llty(&sig.ret),
             symbol,
-            params.join(", ")
+            params.join(", "),
+            attrs
         );
         let typed: Vec<(String, Type)> = f
             .params
@@ -731,7 +963,7 @@ impl<'a> Gen<'a> {
                 field,
                 op,
                 value,
-            } => self.field_assign(target, field, *op, value),
+            } => self.field_assign(target, field, *op, value, s.line),
             StmtKind::Match { value, cases } => self.match_stmt(value, cases),
             StmtKind::For { var, iter, body } => self.for_stmt(var, iter, body, s.line),
             StmtKind::Pass => {}
@@ -839,14 +1071,17 @@ impl<'a> Gen<'a> {
                 let t = self.new_tmp();
                 match (op, &v.ty) {
                     (UnOp::Neg, Type::F64) => self.emit(&format!("{} = fneg double {}", t, v.op)),
-                    (UnOp::Neg, _) => self.emit(&format!("{} = sub i64 0, {}", t, v.op)),
+                    (UnOp::Neg, _) => self.emit(&format!(
+                        "{} = call i64 @nyx_neg_i64(i64 {}, i64 {})",
+                        t, v.op, e.line
+                    )),
                     (UnOp::Not, _) => self.emit(&format!("{} = xor i1 {}, true", t, v.op)),
                     // ~x: inverter todos os bits é o mesmo que xor com -1 (todos os bits em 1)
                     (UnOp::BitNot, _) => self.emit(&format!("{} = xor i64 {}, -1", t, v.op)),
                 }
                 Val { op: t, ty }
             }
-            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, ty),
+            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, ty, e.line),
             ExprKind::Call(name, args) => self.call(e.id, e.line, name, args, ty),
             ExprKind::Index(value, index) if matches!(self.ty_of(value), Type::Dict(..)) => {
                 let d = self.expr(value);
@@ -952,7 +1187,7 @@ impl<'a> Gen<'a> {
         let p = self.new_tmp();
         self.emit(&format!("{} = getelementptr {}, ptr null, i32 1", fim, vt));
         self.emit(&format!("{} = ptrtoint ptr {} to i64", tam, fim));
-        self.emit(&format!("{} = call ptr @malloc(i64 {})", p, tam));
+        self.emit(&format!("{} = call ptr @nyx_aloca(i64 {})", p, tam));
         // a etiqueta fica no começo: o mesmo lugar em todas as variantes
         self.emit(&format!("store i64 {}, ptr {}", k, p));
         for (i, val) in vals.iter().enumerate() {
@@ -1171,8 +1406,28 @@ impl<'a> Gen<'a> {
         self.loops.pop();
         self.branch_to(&passo);
         self.start_block(&passo);
-        self.emit(&format!("{} = add i64 {}, {}", i2, i, step));
-        self.terminate(&format!("br label %{}", test));
+        if range.is_some() {
+            // O próximo valor não cabe no int: ele já passou do fim do range
+            // (que cabe), então o laço acaba. Sem isso, o contador daria a
+            // volta para o outro lado e o laço não terminaria.
+            let (r, estourou) = (self.new_tmp(), self.new_tmp());
+            self.emit(&format!(
+                "{} = call {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64 {}, i64 {})",
+                r, i, step
+            ));
+            self.emit(&format!("{} = extractvalue {{ i64, i1 }} {}, 0", i2, r));
+            self.emit(&format!(
+                "{} = extractvalue {{ i64, i1 }} {}, 1",
+                estourou, r
+            ));
+            self.terminate(&format!(
+                "br i1 {}, label %{}, label %{}",
+                estourou, end, test
+            ));
+        } else {
+            self.emit(&format!("{} = add i64 {}, {}", i2, i, step));
+            self.terminate(&format!("br label %{}", test));
+        }
         self.start_block(&end);
     }
 
@@ -1252,7 +1507,7 @@ impl<'a> Gen<'a> {
         let p = self.new_tmp();
         self.emit(&format!("{} = getelementptr {}, ptr null, i32 1", fim, st));
         self.emit(&format!("{} = ptrtoint ptr {} to i64", tam, fim));
-        self.emit(&format!("{} = call ptr @malloc(i64 {})", p, tam));
+        self.emit(&format!("{} = call ptr @nyx_aloca(i64 {})", p, tam));
         for (k, v) in vals.iter().enumerate() {
             let f = self.new_tmp();
             self.emit(&format!(
@@ -1266,7 +1521,14 @@ impl<'a> Gen<'a> {
 
     /// ponto.x = valor e ponto.x op= valor, na mesma ordem do Python que
     /// `index_assign`.
-    fn field_assign(&mut self, target: &Expr, field: &str, op: Option<BinOp>, value: &Expr) {
+    fn field_assign(
+        &mut self,
+        target: &Expr,
+        field: &str,
+        op: Option<BinOp>,
+        value: &Expr,
+        line: usize,
+    ) {
         let v = match op {
             None => self.expr(value),
             Some(_) => Val {
@@ -1291,7 +1553,7 @@ impl<'a> Gen<'a> {
                     ty: ft.clone(),
                 };
                 let v = self.expr(value);
-                self.binary_vals(op, old, v, ft.clone())
+                self.binary_vals(op, old, v, ft.clone(), line)
             }
         };
         self.emit(&format!("store {} {}, ptr {}", lt, new.op, slot));
@@ -1406,7 +1668,7 @@ impl<'a> Gen<'a> {
                     ty: elem.clone(),
                 };
                 let v = self.expr(value);
-                let new = self.binary_vals(op, old, v, elem.clone());
+                let new = self.binary_vals(op, old, v, elem.clone(), line);
                 // Endereço calculado de novo: o valor pode ter chamado uma
                 // função que fez a lista crescer (e mudar de lugar na memória).
                 // Sem chamadas no meio, o LLVM percebe que é o mesmo e reaproveita.
@@ -1461,7 +1723,7 @@ impl<'a> Gen<'a> {
                     ty: vt.clone(),
                 };
                 let v = self.expr(value);
-                let new = self.binary_vals(op, old, v, vt.clone());
+                let new = self.binary_vals(op, old, v, vt.clone(), line);
                 (d, k, new)
             }
         };
@@ -1559,7 +1821,7 @@ impl<'a> Gen<'a> {
                 ));
                 self.emit(&format!("{} = load {}, ptr {}", item, lt, p));
                 let item = Val { op: item, ty: elem };
-                let igual = self.binary_vals(BinOp::Eq, item, x.clone(), Type::Bool);
+                let igual = self.binary_vals(BinOp::Eq, item, x.clone(), Type::Bool, 0);
                 let corpo_fim = self.cur_block.clone();
                 self.terminate(&format!(
                     "br i1 {}, label %{}, label %{}",
@@ -1809,18 +2071,19 @@ impl<'a> Gen<'a> {
         self.terminate("ret void");
     }
 
-    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, ty: Type) -> Val {
+    fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, ty: Type, line: usize) -> Val {
         use BinOp::*;
         if matches!(op, And | Or) {
             return self.short_circuit(op, l, r);
         }
         let a = self.expr(l);
         let b = self.expr(r);
-        self.binary_vals(op, a, b, ty)
+        self.binary_vals(op, a, b, ty, line)
     }
 
     /// Conta entre dois valores já calculados (usada também por `l[i] += v`).
-    fn binary_vals(&mut self, op: BinOp, a: Val, b: Val, ty: Type) -> Val {
+    /// `line`: a linha que aparece no erro, se a conta estourar ou dividir por zero.
+    fn binary_vals(&mut self, op: BinOp, a: Val, b: Val, ty: Type, line: usize) -> Val {
         use BinOp::*;
         if matches!(op, In | NotIn) {
             let t = self.contains(&a, &b);
@@ -1839,14 +2102,17 @@ impl<'a> Gen<'a> {
         // Operadores novos, tratados antes do match de baixo (que termina em
         // casos genéricos de comparação).
         let inst = match (op, float) {
-            (Pow, false) => Some(format!("call i64 @nyx_pow_i64(i64 {}, i64 {})", a.op, b.op)),
+            (Pow, false) => Some(format!(
+                "call i64 @nyx_pow_i64(i64 {}, i64 {}, i64 {})",
+                a.op, b.op, line
+            )),
             (Pow, true) => Some(format!(
                 "call double @llvm.pow.f64(double {}, double {})",
                 a.op, b.op
             )),
             (FloorDiv, false) => Some(format!(
-                "call i64 @nyx_floordiv_i64(i64 {}, i64 {})",
-                a.op, b.op
+                "call i64 @nyx_floordiv_i64(i64 {}, i64 {}, i64 {})",
+                a.op, b.op, line
             )),
             (FloorDiv, true) => {
                 let q = self.new_tmp();
@@ -1862,13 +2128,32 @@ impl<'a> Gen<'a> {
             (BitAnd, _) => Some(format!("and i64 {}, {}", a.op, b.op)),
             (BitOr, _) => Some(format!("or i64 {}, {}", a.op, b.op)),
             (BitXor, _) => Some(format!("xor i64 {}, {}", a.op, b.op)),
-            (Shl, _) | (Shr, _) => {
-                // Deslocar 64 bits ou mais não tem resultado definido no LLVM.
-                // Usamos só os 6 bits de baixo da quantidade (0 a 63), como Java e Go fazem.
-                let n = self.new_tmp();
-                self.emit(&format!("{} = and i64 {}, 63", n, b.op));
-                let inst = if op == Shl { "shl" } else { "ashr" };
-                Some(format!("{} i64 {}, {}", inst, a.op, n))
+            // Deslocar 64 bits ou mais (ou um número negativo de bits) para o programa.
+            (Shl, _) => Some(format!(
+                "call i64 @nyx_shl_i64(i64 {}, i64 {}, i64 {})",
+                a.op, b.op, line
+            )),
+            (Shr, _) => Some(format!(
+                "call i64 @nyx_shr_i64(i64 {}, i64 {}, i64 {})",
+                a.op, b.op, line
+            )),
+            (Add, false) | (Sub, false) | (Mul, false) | (Div, false) | (Rem, false) => {
+                // um dos lados é um número fixo? (veja @nyx_addk_i64)
+                let fixed = a.op.parse::<i64>().is_ok() || b.op.parse::<i64>().is_ok();
+                let f = match (op, fixed) {
+                    (Add, false) => "add",
+                    (Add, true) => "addk",
+                    (Sub, false) => "sub",
+                    (Sub, true) => "subk",
+                    (Mul, false) => "mul",
+                    (Mul, true) => "mulk",
+                    (Div, _) => "div",
+                    _ => "rem",
+                };
+                Some(format!(
+                    "call i64 @nyx_{}_i64(i64 {}, i64 {}, i64 {})",
+                    f, a.op, b.op, line
+                ))
             }
             _ => None,
         };
@@ -1881,11 +2166,6 @@ impl<'a> Gen<'a> {
         let t = self.new_tmp();
         let lt = llty(&a.ty);
         let inst = match (op, float) {
-            (Add, false) => format!("add i64 {}, {}", a.op, b.op),
-            (Sub, false) => format!("sub i64 {}, {}", a.op, b.op),
-            (Mul, false) => format!("mul i64 {}, {}", a.op, b.op),
-            (Div, false) => format!("sdiv i64 {}, {}", a.op, b.op),
-            (Rem, false) => format!("srem i64 {}, {}", a.op, b.op),
             (Add, true) => format!("fadd double {}, {}", a.op, b.op),
             (Sub, true) => format!("fsub double {}, {}", a.op, b.op),
             (Mul, true) => format!("fmul double {}, {}", a.op, b.op),
@@ -2007,7 +2287,10 @@ impl<'a> Gen<'a> {
     fn builtin(&mut self, name: &str, v: Val, ty: Type, line: usize) -> Val {
         let t = self.new_tmp();
         match (name, &v.ty) {
-            ("int", Type::F64) => self.emit(&format!("{} = fptosi double {} to i64", t, v.op)),
+            ("int", Type::F64) => self.emit(&format!(
+                "{} = call i64 @nyx_f64_to_i64(double {}, i64 {})",
+                t, v.op, line
+            )),
             ("float", Type::I64) => self.emit(&format!("{} = sitofp i64 {} to double", t, v.op)),
             ("str", Type::Str) => return v,
             ("len", Type::Dict(..)) => {
@@ -2118,7 +2401,7 @@ impl<'a> Gen<'a> {
                         parts.push(format!("i64 {}", v.op));
                     }
                 }
-                if matches!(name, "read_file" | "write_file") {
+                if matches!(name, "read_file" | "write_file" | "run") {
                     parts.push(format!("i64 {}", line));
                 }
                 let t = self.new_tmp();
