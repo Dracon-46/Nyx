@@ -150,6 +150,15 @@ pub enum StmtKind {
         cond: Expr,
         body: Vec<Stmt>,
     },
+    /// for var in iter: corpo. `iter` é uma lista, texto, dicionário ou
+    /// range(...) (que não cria lista: vira um contador).
+    For {
+        var: String,
+        iter: Expr,
+        body: Vec<Stmt>,
+    },
+    /// pass: não faz nada (para blocos que precisam de algum comando)
+    Pass,
     Return(Option<Expr>),
     Break,
     Continue,

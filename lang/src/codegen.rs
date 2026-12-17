@@ -108,6 +108,7 @@ declare void @nyx_chr(i64, i64, ptr)
 declare void @nyx_erro_indice(i64, i64, i64) noreturn cold
 declare void @nyx_erro_indice_lista(i64, i64, i64) noreturn cold
 declare void @nyx_erro_pop_vazia(i64) noreturn cold
+declare void @nyx_erro_range_passo(i64) noreturn cold
 declare ptr @nyx_list_new(i64, i64)
 declare void @nyx_list_grow(ptr, i64) cold
 declare void @nyx_print_abre()
@@ -464,11 +465,12 @@ fn stmt_calls(s: &Stmt, name: &str, targets: &Targets) -> bool {
                     .as_ref()
                     .is_some_and(|b| calls_itself(b, name, targets))
         }
-        StmtKind::While { cond, body } => {
-            expr_calls(cond, name, targets) || calls_itself(body, name, targets)
-        }
+        StmtKind::While { cond, body }
+        | StmtKind::For {
+            iter: cond, body, ..
+        } => expr_calls(cond, name, targets) || calls_itself(body, name, targets),
         StmtKind::Return(Some(e)) => expr_calls(e, name, targets),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Pass => false,
     }
 }
 
@@ -712,6 +714,8 @@ impl<'a> Gen<'a> {
                 value,
             } => self.field_assign(target, field, *op, value),
             StmtKind::Match { value, cases } => self.match_stmt(value, cases),
+            StmtKind::For { var, iter, body } => self.for_stmt(var, iter, body, s.line),
+            StmtKind::Pass => {}
             StmtKind::If {
                 branches,
                 else_body,
@@ -1015,6 +1019,141 @@ impl<'a> Gen<'a> {
             self.start_block(&next);
         }
         self.branch_to(&end);
+        self.start_block(&end);
+    }
+
+    /// for var in iter: um contador i que anda de início a fim. Em range, i é
+    /// o próprio número; em listas, textos e dicionários, i é a posição do
+    /// item. A variável recebe uma cópia de i (ou do item) a cada volta, então
+    /// mudá-la dentro do corpo não muda a contagem.
+    fn for_stmt(&mut self, var: &str, iter: &Expr, body: &[Stmt], line: usize) {
+        let (slot, vty) = self.vars[var].clone();
+        let lt = llty(&vty);
+        // O que é calculado uma vez só, antes do laço: (início, fim, passo) do
+        // range, ou a coleção.
+        let mut range: Option<(String, String, String)> = None;
+        let mut coll: Option<Val> = None;
+        match &iter.kind {
+            ExprKind::Call(name, args) if name == "range" => {
+                let vals: Vec<String> = args.iter().map(|a| self.expr(a).op).collect();
+                let (a, b, step) = match vals.as_slice() {
+                    [b] => ("0".to_string(), b.clone(), "1".to_string()),
+                    [a, b] => (a.clone(), b.clone(), "1".to_string()),
+                    [a, b, step] => {
+                        let zero = self.new_tmp();
+                        let ok = self.new_label("passo_ok");
+                        let erro = self.new_label("passo_zero");
+                        self.emit(&format!("{} = icmp eq i64 {}, 0", zero, step));
+                        self.terminate(&format!("br i1 {}, label %{}, label %{}", zero, erro, ok));
+                        self.start_block(&erro);
+                        self.emit(&format!("call void @nyx_erro_range_passo(i64 {})", line));
+                        self.terminate("unreachable");
+                        self.start_block(&ok);
+                        (a.clone(), b.clone(), step.clone())
+                    }
+                    _ => unreachable!("o verificador garante 1 a 3 números"),
+                };
+                range = Some((a, b, step));
+            }
+            _ => coll = Some(self.expr(iter)),
+        }
+        let test = self.new_label("for");
+        let corpo = self.new_label("for_corpo");
+        let passo = self.new_label("for_passo");
+        let end = self.new_label("fim_for");
+        let (i, i2) = (self.new_tmp(), self.new_tmp());
+        let (start, step) = match &range {
+            Some((a, _, s)) => (a.clone(), s.clone()),
+            None => ("0".to_string(), "1".to_string()),
+        };
+        let pre = self.cur_block.clone();
+        self.terminate(&format!("br label %{}", test));
+        self.start_block(&test);
+        self.emit(&format!(
+            "{} = phi i64 [ {}, %{} ], [ {}, %{} ]",
+            i, start, pre, i2, passo
+        ));
+        // Ainda tem volta? range: i < fim (ou i > fim, com passo negativo).
+        // Coleções: i < tamanho, lido a cada volta (a lista pode crescer).
+        let cond = self.new_tmp();
+        match (&range, &coll) {
+            (Some((_, b, s)), _) => {
+                let (pos, lt_, gt_) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
+                self.emit(&format!("{} = icmp sgt i64 {}, 0", pos, s));
+                self.emit(&format!("{} = icmp slt i64 {}, {}", lt_, i, b));
+                self.emit(&format!("{} = icmp sgt i64 {}, {}", gt_, i, b));
+                self.emit(&format!(
+                    "{} = select i1 {}, i1 {}, i1 {}",
+                    cond, pos, lt_, gt_
+                ));
+            }
+            (None, Some(c)) => {
+                let n = self.new_tmp();
+                match &c.ty {
+                    Type::Str => self.emit(&format!("{} = extractvalue %nyx.str {}, 1", n, c.op)),
+                    // dicionário: o tamanho é o primeiro campo
+                    Type::Dict(..) => self.emit(&format!("{} = load i64, ptr {}", n, c.op)),
+                    _ => {
+                        let pn = self.new_tmp();
+                        self.emit(&format!(
+                            "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
+                            pn, c.op
+                        ));
+                        self.emit(&format!("{} = load i64, ptr {}", n, pn));
+                    }
+                }
+                self.emit(&format!("{} = icmp slt i64 {}, {}", cond, i, n));
+            }
+            _ => unreachable!(),
+        }
+        self.terminate(&format!("br i1 {}, label %{}, label %{}", cond, corpo, end));
+        self.start_block(&corpo);
+        // o valor desta volta
+        let x = match &coll {
+            None => i.clone(),
+            Some(c) => {
+                let x = self.new_tmp();
+                match &c.ty {
+                    Type::Str => {
+                        let (p, q, s0) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
+                        self.emit(&format!("{} = extractvalue %nyx.str {}, 0", p, c.op));
+                        self.emit(&format!("{} = getelementptr i8, ptr {}, i64 {}", q, p, i));
+                        self.emit(&format!(
+                            "{} = insertvalue %nyx.str undef, ptr {}, 0",
+                            s0, q
+                        ));
+                        self.emit(&format!("{} = insertvalue %nyx.str {}, i64 1, 1", x, s0));
+                    }
+                    Type::Dict(..) => {
+                        let kp = self.new_tmp();
+                        self.emit(&format!(
+                            "{} = call ptr @nyx_dict_key_at(ptr {}, i64 {})",
+                            kp, c.op, i
+                        ));
+                        self.emit(&format!("{} = load {}, ptr {}", x, lt, kp));
+                    }
+                    _ => {
+                        let (dados, p) = (self.new_tmp(), self.new_tmp());
+                        self.emit(&format!("{} = load ptr, ptr {}", dados, c.op));
+                        self.emit(&format!(
+                            "{} = getelementptr {}, ptr {}, i64 {}",
+                            p, lt, dados, i
+                        ));
+                        self.emit(&format!("{} = load {}, ptr {}", x, lt, p));
+                    }
+                }
+                x
+            }
+        };
+        self.emit(&format!("store {} {}, ptr {}", lt, x, slot));
+        // continue vai para o passo (não para o teste), para o contador andar
+        self.loops.push((passo.clone(), end.clone()));
+        self.block(body);
+        self.loops.pop();
+        self.branch_to(&passo);
+        self.start_block(&passo);
+        self.emit(&format!("{} = add i64 {}, {}", i2, i, step));
+        self.terminate(&format!("br label %{}", test));
         self.start_block(&end);
     }
 

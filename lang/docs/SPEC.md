@@ -141,7 +141,30 @@ while i < 10:
         continue
     if i == 8:
         break
+
+for x in [10, 20, 30]:      # cada item da lista
+    print(x)
+for i in range(5):          # 0, 1, 2, 3, 4
+    print(i)
+for i in range(10, 0, -2):  # range(início, fim, passo): 10, 8, 6, 4, 2
+    print(i)
+for c in "abc":             # cada byte do texto, como texto de 1 byte
+    print(c)
+for nome in idades:         # cada chave do dicionário, em ordem
+    print(nome)
+
+if x > 0:
+    pass                    # pass: não faz nada
 ```
+
+- `range()` não cria lista: vira um contador, tão rápido quanto o `while`.
+  Só pode ser usado num `for`. Passo 0 para o programa com erro.
+- Mudar a variável do `for` dentro do corpo não muda a contagem.
+- O `for` lê o tamanho da lista a cada volta: itens adicionados durante o
+  laço também são visitados (como no Python).
+- `continue` pula para a próxima volta; `break` sai do laço.
+- Como no `while`, o corpo pode rodar 0 vezes: a variável do `for` não tem
+  valor garantido depois do laço.
 
 ## Funções
 
@@ -232,7 +255,7 @@ nomes: list[str] = []   # lista vazia precisa do tipo
 - A lista cresce dobrando de capacidade, então `append` custa, na média, uma
   cópia de item só. Na v0, a memória das listas não é liberada.
 - `x in l` diz se o item está na lista (`x not in l`, o contrário).
-- Ainda não existem pedaços de lista (`l[1:3]`), `==` entre listas nem `for`.
+- Ainda não existem pedaços de lista (`l[1:3]`) nem `==` entre listas.
 
 ## Dicionários
 

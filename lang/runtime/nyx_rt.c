@@ -69,6 +69,10 @@ void nyx_erro_indice_lista(int64_t i, int64_t n, int64_t linha) {
     nyx_falha(linha, "índice %lld fora da lista de tamanho %lld", (long long)i, (long long)n);
 }
 
+void nyx_erro_range_passo(int64_t linha) {
+    nyx_falha(linha, "range() com passo 0 nunca termina");
+}
+
 void nyx_erro_pop_vazia(int64_t linha) {
     nyx_falha(linha, "pop() numa lista vazia");
 }
