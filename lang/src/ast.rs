@@ -4,25 +4,42 @@
 
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     I64,
     F64,
     Bool,
     Str,
     Unit,
+    /// list[T]. O Box guarda o tipo dos elementos em outro lugar da memória:
+    /// sem ele, um tipo que contém um tipo teria tamanho infinito.
+    List(Box<Type>),
+}
+
+impl Type {
+    pub fn list_of(elem: Type) -> Type {
+        Type::List(Box::new(elem))
+    }
+
+    /// Tipo dos elementos, se for uma lista.
+    pub fn elem(&self) -> Option<&Type> {
+        match self {
+            Type::List(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let s = match self {
-            Type::I64 => "int",
-            Type::F64 => "float",
-            Type::Bool => "bool",
-            Type::Str => "str",
-            Type::Unit => "()",
-        };
-        write!(f, "{}", s)
+        match self {
+            Type::I64 => write!(f, "int"),
+            Type::F64 => write!(f, "float"),
+            Type::Bool => write!(f, "bool"),
+            Type::Str => write!(f, "str"),
+            Type::Unit => write!(f, "()"),
+            Type::List(e) => write!(f, "list[{}]", e),
+        }
     }
 }
 
@@ -72,6 +89,10 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     /// texto[inicio:fim]; cada lado pode faltar (texto[:3], texto[2:])
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
+    /// [a, b, c]
+    List(Vec<Expr>),
+    /// valor.metodo(argumentos), ex.: lista.append(x)
+    Method(Box<Expr>, String, Vec<Expr>),
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +111,13 @@ pub enum StmtKind {
         value: Expr,
     },
     Expr(Expr),
+    /// lista[i] = valor, ou lista[i] += valor (op guarda o +)
+    IndexAssign {
+        target: Expr,
+        index: Expr,
+        op: Option<BinOp>,
+        value: Expr,
+    },
     If {
         branches: Vec<(Expr, Vec<Stmt>)>,
         else_body: Option<Vec<Stmt>>,

@@ -8,7 +8,11 @@
  * texto escrevendo em *out, para não depender de como cada sistema passa
  * structs entre funções (no Windows, um par de 16 bytes vai por referência).
  *
- * Na v0, a memória dos textos novos não é liberada.
+ * Uma lista (list[T]) é um endereço para um NyxList, igual ao %nyx.list do
+ * IR: os itens ficam lado a lado em `dados`, cada um com o tamanho do tipo T.
+ * O código gerado lê e escreve os itens direto; aqui só ficam criar e crescer.
+ *
+ * Na v0, a memória dos textos e listas novos não é liberada.
  */
 #include <ctype.h>
 #include <math.h>
@@ -23,10 +27,16 @@ typedef struct {
     int64_t n;
 } NyxStr;
 
+typedef struct {
+    char *dados;
+    int64_t tamanho;    /* quantos itens a lista tem */
+    int64_t capacidade; /* quantos itens cabem em `dados` sem crescer */
+} NyxList;
+
 /* ---------- erros em tempo de execução ---------- */
 
 /* Mostra "erro na linha L: mensagem" e encerra o programa com código 1. */
-static void nyx_falha(int64_t linha, const char *fmt, ...) {
+_Noreturn static void nyx_falha(int64_t linha, const char *fmt, ...) {
     va_list args;
     fflush(stdout);
     fprintf(stderr, "erro na linha %lld: ", (long long)linha);
@@ -39,6 +49,47 @@ static void nyx_falha(int64_t linha, const char *fmt, ...) {
 
 void nyx_erro_indice(int64_t i, int64_t n, int64_t linha) {
     nyx_falha(linha, "índice %lld fora do texto de tamanho %lld", (long long)i, (long long)n);
+}
+
+void nyx_erro_indice_lista(int64_t i, int64_t n, int64_t linha) {
+    nyx_falha(linha, "índice %lld fora da lista de tamanho %lld", (long long)i, (long long)n);
+}
+
+void nyx_erro_pop_vazia(int64_t linha) {
+    nyx_falha(linha, "pop() numa lista vazia");
+}
+
+static void *aloca(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) {
+        fputs("erro: memória esgotada\n", stderr);
+        exit(1);
+    }
+    return p;
+}
+
+/* ---------- listas ---------- */
+
+/* Lista nova com n itens (o código gerado preenche os itens depois). */
+NyxList *nyx_list_new(int64_t tam_item, int64_t n) {
+    NyxList *l = aloca(sizeof(NyxList));
+    l->capacidade = n < 4 ? 4 : n;
+    l->tamanho = n;
+    l->dados = aloca((size_t)(l->capacidade * tam_item));
+    return l;
+}
+
+/* Lista cheia: dobra a capacidade. Dobrar faz cada append custar, na média,
+ * uma cópia de item só, por mais que a lista cresça. */
+void nyx_list_grow(NyxList *l, int64_t tam_item) {
+    int64_t nova = l->capacidade * 2;
+    char *dados = realloc(l->dados, (size_t)(nova * tam_item));
+    if (!dados) {
+        fputs("erro: memória esgotada\n", stderr);
+        exit(1);
+    }
+    l->dados = dados;
+    l->capacidade = nova;
 }
 
 /* ---------- impressão ---------- */
@@ -81,6 +132,38 @@ void nyx_print_str(const char *p, int64_t n) { fwrite(p, 1, (size_t)n, stdout); 
 void nyx_print_sep(void) { putchar(' '); }
 
 void nyx_print_end(void) { putchar('\n'); }
+
+void nyx_print_abre(void) { putchar('['); }
+
+void nyx_print_fecha(void) { putchar(']'); }
+
+void nyx_print_virgula(void) { fputs(", ", stdout); }
+
+/* Texto dentro de uma lista, como o Python mostra: entre aspas simples (ou
+ * duplas, se o texto tiver ' e não tiver "), com \\, \n, \t... escapados. */
+void nyx_print_repr_str(const char *p, int64_t n) {
+    /* n > 0: memchr com endereço nulo (texto vazio) não é permitido em C */
+    char aspa = (n > 0 && memchr(p, '\'', (size_t)n) && !memchr(p, '"', (size_t)n)) ? '"' : '\'';
+    putchar(aspa);
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)p[i];
+        if (c == '\\' || c == (unsigned char)aspa) {
+            putchar('\\');
+            putchar(c);
+        } else if (c == '\n') {
+            fputs("\\n", stdout);
+        } else if (c == '\r') {
+            fputs("\\r", stdout);
+        } else if (c == '\t') {
+            fputs("\\t", stdout);
+        } else if (c < 0x20 || c == 0x7f) {
+            printf("\\x%02x", c);
+        } else {
+            putchar(c); /* inclui os bytes de letras acentuadas (UTF-8) */
+        }
+    }
+    putchar(aspa);
+}
 
 /* ---------- conversões para texto: str(x) ---------- */
 

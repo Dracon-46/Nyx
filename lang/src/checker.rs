@@ -149,8 +149,8 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
         sigs.insert(
             f.name.clone(),
             Signature {
-                params: f.params.iter().map(|p| concrete(p.1)).collect(),
-                ret: c.rets[i].unwrap(),
+                params: f.params.iter().map(|p| concrete(&p.1)).collect(),
+                ret: c.rets[i].clone().unwrap(),
             },
         );
     }
@@ -174,8 +174,9 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
 }
 
 /// Tipo de um parâmetro de função concreta (sempre existe nelas).
-fn concrete(t: Option<Type>) -> Type {
-    t.expect("função concreta tem todos os parâmetros com tipo")
+fn concrete(t: &Option<Type>) -> Type {
+    t.clone()
+        .expect("função concreta tem todos os parâmetros com tipo")
 }
 
 impl<'a> Checker<'a> {
@@ -188,7 +189,7 @@ impl<'a> Checker<'a> {
         let i = self.fns.len();
         self.by_name.insert(f.name.clone(), i);
         self.state.push(State::Pending);
-        self.rets.push(f.ret);
+        self.rets.push(f.ret.clone());
         self.fns.push(Rc::new(f));
         i
     }
@@ -204,7 +205,7 @@ impl<'a> Checker<'a> {
         let mut copy = f.clone();
         copy.name = name;
         for (param, t) in copy.params.iter_mut().zip(types) {
-            param.1 = Some(*t);
+            param.1 = Some(t.clone());
         }
         // Ids novos: cada cópia guarda os tipos das suas expressões em
         // posições próprias da tabela (a + b é int numa cópia e float em outra).
@@ -217,10 +218,10 @@ impl<'a> Checker<'a> {
     fn check_fn(&mut self, i: usize) -> Result<Type, CompileError> {
         let f = Rc::clone(&self.fns[i]);
         match self.state[i] {
-            State::Done => return Ok(self.rets[i].unwrap()),
+            State::Done => return Ok(self.rets[i].clone().unwrap()),
             State::InProgress => {
-                return match f.ret {
-                    Some(t) => Ok(t),
+                return match &f.ret {
+                    Some(t) => Ok(t.clone()),
                     None => Err(CompileError::new(
                         f.line,
                         f.col,
@@ -237,25 +238,25 @@ impl<'a> Checker<'a> {
         let mut ctx = FnCtx {
             vars: HashMap::new(),
             order: Vec::new(),
-            declared_ret: f.ret,
+            declared_ret: f.ret.clone(),
             found_rets: Vec::new(),
             loop_depth: 0,
         };
         for (name, ty) in &f.params {
-            ctx.vars.insert(name.clone(), concrete(*ty));
-            ctx.order.push((name.clone(), concrete(*ty)));
+            ctx.vars.insert(name.clone(), concrete(ty));
+            ctx.order.push((name.clone(), concrete(ty)));
         }
         self.ctx.push(ctx);
         let result = self.block(&f.body);
         let ctx = self.ctx.pop().unwrap();
         result?;
-        let ret = match f.ret {
-            Some(t) => t,
+        let ret = match &f.ret {
+            Some(t) => t.clone(),
             None => {
                 let mut ret = Type::Unit;
                 for (k, (t, l, c)) in ctx.found_rets.iter().enumerate() {
                     if k == 0 {
-                        ret = *t;
+                        ret = t.clone();
                     } else if *t != ret {
                         return Err(CompileError::new(
                             *l,
@@ -270,7 +271,7 @@ impl<'a> Checker<'a> {
                 ret
             }
         };
-        self.rets[i] = Some(ret);
+        self.rets[i] = Some(ret.clone());
         self.locals.insert(f.name.clone(), ctx.order);
         self.state[i] = State::Done;
         Ok(ret)
@@ -286,7 +287,10 @@ impl<'a> Checker<'a> {
     fn stmt(&mut self, s: &Stmt) -> Result<(), CompileError> {
         match &s.kind {
             StmtKind::Assign { name, ty, value } => {
-                let vt = self.expr(value)?;
+                let existing = self.ctx().vars.get(name).cloned();
+                // [] sozinho não diz o tipo: vem do declarado ou da variável
+                let hint = ty.clone().or(existing.clone());
+                let vt = self.expr_with(value, hint.as_ref())?;
                 if vt == Type::Unit {
                     return Err(CompileError::new(
                         value.line,
@@ -294,7 +298,6 @@ impl<'a> Checker<'a> {
                         "esta expressão não tem valor",
                     ));
                 }
-                let existing = self.ctx().vars.get(name).copied();
                 match (existing, ty) {
                     (Some(old), Some(t)) if old != *t => {
                         return Err(CompileError::new(
@@ -313,7 +316,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                     (None, decl) => {
-                        let t = decl.unwrap_or(vt);
+                        let t = decl.clone().unwrap_or(vt.clone());
                         if vt != t {
                             return Err(CompileError::new(
                                 value.line,
@@ -325,7 +328,7 @@ impl<'a> Checker<'a> {
                             ));
                         }
                         let ctx = self.ctx();
-                        ctx.vars.insert(name.clone(), t);
+                        ctx.vars.insert(name.clone(), t.clone());
                         ctx.order.push((name.clone(), t));
                     }
                 }
@@ -333,6 +336,12 @@ impl<'a> Checker<'a> {
             StmtKind::Expr(e) => {
                 self.expr(e)?;
             }
+            StmtKind::IndexAssign {
+                target,
+                index,
+                op,
+                value,
+            } => self.index_assign(target, index, *op, value)?,
             StmtKind::If {
                 branches,
                 else_body,
@@ -352,15 +361,16 @@ impl<'a> Checker<'a> {
                 self.ctx().loop_depth -= 1;
             }
             StmtKind::Return(value) => {
+                let hint = self.ctx().declared_ret.clone();
                 let t = match value {
-                    Some(e) => self.expr(e)?,
+                    Some(e) => self.expr_with(e, hint.as_ref())?,
                     None => Type::Unit,
                 };
                 let ctx = self.ctx();
-                if let Some(decl) = ctx.declared_ret
-                    && t != decl
+                if let Some(decl) = &ctx.declared_ret
+                    && t != *decl
                 {
-                    let msg = if decl == Type::Unit && ctx.found_rets.is_empty() && value.is_some()
+                    let msg = if *decl == Type::Unit && ctx.found_rets.is_empty() && value.is_some()
                     {
                         "o programa principal não pode devolver um valor".to_string()
                     } else {
@@ -396,12 +406,19 @@ impl<'a> Checker<'a> {
     }
 
     fn expr(&mut self, e: &Expr) -> Result<Type, CompileError> {
-        let t = self.expr_inner(e)?;
-        self.expr_types[e.id] = Some(t);
+        self.expr_with(e, None)
+    }
+
+    /// Como `expr`, com uma dica: o tipo que o lugar espera. Só serve para
+    /// `[]`, que sozinho não diz de que é a lista (`nomes: list[str] = []`).
+    /// Quem usa a dica ainda confere o tipo depois, como sempre.
+    fn expr_with(&mut self, e: &Expr, hint: Option<&Type>) -> Result<Type, CompileError> {
+        let t = self.expr_inner(e, hint)?;
+        self.expr_types[e.id] = Some(t.clone());
         Ok(t)
     }
 
-    fn expr_inner(&mut self, e: &Expr) -> Result<Type, CompileError> {
+    fn expr_inner(&mut self, e: &Expr, hint: Option<&Type>) -> Result<Type, CompileError> {
         let err = |msg: String| CompileError::new(e.line, e.col, msg);
         Ok(match &e.kind {
             ExprKind::Int(_) => Type::I64,
@@ -409,7 +426,7 @@ impl<'a> Checker<'a> {
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(_) => Type::Str,
             ExprKind::Var(name) => match self.ctx().vars.get(name) {
-                Some(t) => *t,
+                Some(t) => t.clone(),
                 None => {
                     return Err(err(format!(
                         "a variável '{}' é usada antes de receber um valor",
@@ -419,7 +436,7 @@ impl<'a> Checker<'a> {
             },
             ExprKind::Unary(op, inner) => {
                 let t = self.expr(inner)?;
-                match (op, t) {
+                match (op, &t) {
                     (UnOp::Neg, Type::I64) | (UnOp::Neg, Type::F64) => t,
                     (UnOp::Not, Type::Bool) => Type::Bool,
                     (UnOp::BitNot, Type::I64) => Type::I64,
@@ -440,76 +457,167 @@ impl<'a> Checker<'a> {
             ExprKind::Binary(op, l, r) => {
                 let lt = self.expr(l)?;
                 let rt = self.expr(r)?;
-                use BinOp::*;
-                match op {
-                    And | Or => {
-                        if lt != Type::Bool || rt != Type::Bool {
-                            return Err(err(format!(
-                                "'and'/'or' precisam de bool dos dois lados, mas receberam {} e {}",
-                                lt, rt
-                            )));
-                        }
-                        Type::Bool
-                    }
-                    // "a" + "b" junta os textos
-                    Add if lt == Type::Str && rt == Type::Str => Type::Str,
-                    // os dois lados com o mesmo tipo numérico; o resultado tem esse tipo
-                    Add | Sub | Mul | Div | Rem | Pow | FloorDiv => {
-                        if lt != rt || !matches!(lt, Type::I64 | Type::F64) {
-                            return Err(err(mismatch(lt, rt, "conta")));
-                        }
-                        lt
-                    }
-                    // /// aceita int e float misturados e sempre dá float
-                    FloatDiv => {
-                        if !matches!(lt, Type::I64 | Type::F64)
-                            || !matches!(rt, Type::I64 | Type::F64)
-                        {
-                            return Err(err(format!(
-                                "'///' precisa de números dos dois lados, mas recebeu {} e {}",
-                                lt, rt
-                            )));
-                        }
-                        Type::F64
-                    }
-                    BitAnd | BitOr | BitXor | Shl | Shr => {
-                        if lt != Type::I64 || rt != Type::I64 {
-                            return Err(err(format!(
-                                "operações bit a bit só funcionam com int, mas receberam {} e {}",
-                                lt, rt
-                            )));
-                        }
-                        Type::I64
-                    }
-                    Lt | Le | Gt | Ge => {
-                        if lt != rt || !matches!(lt, Type::I64 | Type::F64 | Type::Str) {
-                            return Err(err(mismatch(lt, rt, "comparação")));
-                        }
-                        Type::Bool
-                    }
-                    Eq | Ne => {
-                        if lt != rt || !matches!(lt, Type::I64 | Type::F64 | Type::Bool | Type::Str)
-                        {
-                            return Err(err(mismatch(lt, rt, "comparação")));
-                        }
-                        Type::Bool
-                    }
-                }
+                binary_type(*op, lt, rt).map_err(err)?
             }
             ExprKind::Call(name, args) => self.call(e, name, args)?,
             ExprKind::Index(value, index) => {
-                self.expect_type(value, Type::Str, "o valor antes de '[ ]'")?;
+                let vt = self.expr(value)?;
                 self.expect_type(index, Type::I64, "o índice")?;
-                Type::Str
+                match vt {
+                    Type::Str => Type::Str,
+                    Type::List(elem) => *elem,
+                    _ => {
+                        return Err(CompileError::new(
+                            value.line,
+                            value.col,
+                            format!("só dá para usar [ ] em textos e listas, não em {}", vt),
+                        ));
+                    }
+                }
             }
             ExprKind::Slice(value, start, end) => {
-                self.expect_type(value, Type::Str, "o valor antes de '[ ]'")?;
+                let vt = self.expr(value)?;
+                if vt != Type::Str {
+                    return Err(CompileError::new(
+                        value.line,
+                        value.col,
+                        format!("pedaços (a[1:3]) só funcionam com textos, não com {}", vt),
+                    ));
+                }
                 for side in [start, end].into_iter().flatten() {
                     self.expect_type(side, Type::I64, "o limite do pedaço")?;
                 }
                 Type::Str
             }
+            ExprKind::List(items) => self.list(e, items, hint)?,
+            ExprKind::Method(obj, name, args) => self.method(e, obj, name, args)?,
         })
+    }
+
+    /// Lista literal: todos os itens com o mesmo tipo. `[]` pega o tipo da dica.
+    fn list(
+        &mut self,
+        e: &Expr,
+        items: &[Expr],
+        hint: Option<&Type>,
+    ) -> Result<Type, CompileError> {
+        let elem_hint = hint.and_then(|t| t.elem());
+        let Some(first) = items.first() else {
+            return match hint {
+                Some(t @ Type::List(_)) => Ok(t.clone()),
+                _ => Err(CompileError::new(
+                    e.line,
+                    e.col,
+                    "lista vazia precisa de tipo: escreva, por exemplo, nomes: list[str] = []",
+                )),
+            };
+        };
+        let elem = self.expr_with(first, elem_hint)?;
+        for item in items {
+            let t = if std::ptr::eq(item, first) {
+                elem.clone()
+            } else {
+                self.expr_with(item, Some(&elem))?
+            };
+            if t == Type::Unit {
+                return Err(CompileError::new(
+                    item.line,
+                    item.col,
+                    "esta expressão não tem valor",
+                ));
+            }
+            if t != elem {
+                return Err(CompileError::new(
+                    item.line,
+                    item.col,
+                    format!("a lista começou com {}, mas este item é {}", elem, t),
+                ));
+            }
+        }
+        Ok(Type::list_of(elem))
+    }
+
+    /// valor.metodo(argumentos)
+    fn method(
+        &mut self,
+        e: &Expr,
+        obj: &Expr,
+        name: &str,
+        args: &[Expr],
+    ) -> Result<Type, CompileError> {
+        let err = |msg: String| CompileError::new(e.line, e.col, msg);
+        let t = self.expr(obj)?;
+        let elem = match (&t, name) {
+            (Type::List(elem), "append" | "pop") => (**elem).clone(),
+            _ => return Err(err(format!("o tipo {} não tem o método '{}'", t, name))),
+        };
+        let want = if name == "append" { 1 } else { 0 };
+        if args.len() != want {
+            return Err(err(format!(
+                "'{}' recebe {} argumento(s), mas recebeu {}",
+                name,
+                want,
+                args.len()
+            )));
+        }
+        if name == "pop" {
+            return Ok(elem);
+        }
+        // append
+        let a = &args[0];
+        let at = self.expr_with(a, Some(&elem))?;
+        if at != elem {
+            return Err(CompileError::new(
+                a.line,
+                a.col,
+                format!("a lista é {}, mas este valor é {}", t, at),
+            ));
+        }
+        Ok(Type::Unit)
+    }
+
+    /// lista[i] = valor e lista[i] += valor
+    fn index_assign(
+        &mut self,
+        target: &Expr,
+        index: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> Result<(), CompileError> {
+        let tt = self.expr(target)?;
+        let elem = match &tt {
+            Type::List(elem) => (**elem).clone(),
+            Type::Str => {
+                return Err(CompileError::new(
+                    target.line,
+                    target.col,
+                    "textos não podem ser alterados; monte um texto novo, ex.: t = \"x\" + t[1:]",
+                ));
+            }
+            _ => {
+                return Err(CompileError::new(
+                    target.line,
+                    target.col,
+                    format!("só dá para alterar um item de uma lista, não de {}", tt),
+                ));
+            }
+        };
+        self.expect_type(index, Type::I64, "o índice")?;
+        let vt = self.expr_with(value, Some(&elem))?;
+        // l[i] += v vale o mesmo que l[i] = l[i] + v
+        let result = match op {
+            Some(op) => binary_type(op, elem.clone(), vt)
+                .map_err(|m| CompileError::new(value.line, value.col, m))?,
+            None => vt,
+        };
+        if result != elem {
+            return Err(CompileError::new(
+                value.line,
+                value.col,
+                format!("a lista é {}, mas este valor é {}", tt, result),
+            ));
+        }
+        Ok(())
     }
 
     fn call(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Result<Type, CompileError> {
@@ -533,11 +641,17 @@ impl<'a> Checker<'a> {
                     return Err(err(format!("'{}' recebe exatamente 1 argumento", name)));
                 }
                 let t = self.expr(&args[0])?;
+                if name == "len" {
+                    if !matches!(t, Type::Str | Type::List(_)) {
+                        return Err(err(format!("'len' aceita str ou lista; recebeu {}", t)));
+                    }
+                    return Ok(Type::I64);
+                }
                 // (tipos aceitos, tipo do resultado)
                 let (accepts, result): (&[Type], Type) = match name {
                     "int" => (&[Type::F64, Type::Str], Type::I64),
                     "float" => (&[Type::I64, Type::Str], Type::F64),
-                    "len" | "ord" => (&[Type::Str], Type::I64),
+                    "ord" => (&[Type::Str], Type::I64),
                     "chr" => (&[Type::I64], Type::Str),
                     _ => (&[Type::I64, Type::F64, Type::Bool, Type::Str], Type::Str), // str
                 };
@@ -569,7 +683,7 @@ impl<'a> Checker<'a> {
                 }
                 let mut types = Vec::new();
                 for (a, (pname, pt)) in args.iter().zip(&f.params) {
-                    let t = self.expr(a)?;
+                    let t = self.expr_with(a, pt.as_ref())?;
                     if t == Type::Unit {
                         return Err(CompileError::new(
                             a.line,
@@ -606,6 +720,63 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// Tipo do resultado de `lt op rt`, ou o texto do erro. Fica separado porque
+/// `lista[i] += x` usa a mesma regra sem ter uma expressão `a + b` na árvore.
+fn binary_type(op: BinOp, lt: Type, rt: Type) -> Result<Type, String> {
+    use BinOp::*;
+    Ok(match op {
+        And | Or => {
+            if lt != Type::Bool || rt != Type::Bool {
+                return Err(format!(
+                    "'and'/'or' precisam de bool dos dois lados, mas receberam {} e {}",
+                    lt, rt
+                ));
+            }
+            Type::Bool
+        }
+        // "a" + "b" junta os textos
+        Add if lt == Type::Str && rt == Type::Str => Type::Str,
+        // os dois lados com o mesmo tipo numérico; o resultado tem esse tipo
+        Add | Sub | Mul | Div | Rem | Pow | FloorDiv => {
+            if lt != rt || !matches!(lt, Type::I64 | Type::F64) {
+                return Err(mismatch(lt, rt, "conta"));
+            }
+            lt
+        }
+        // /// aceita int e float misturados e sempre dá float
+        FloatDiv => {
+            if !matches!(lt, Type::I64 | Type::F64) || !matches!(rt, Type::I64 | Type::F64) {
+                return Err(format!(
+                    "'///' precisa de números dos dois lados, mas recebeu {} e {}",
+                    lt, rt
+                ));
+            }
+            Type::F64
+        }
+        BitAnd | BitOr | BitXor | Shl | Shr => {
+            if lt != Type::I64 || rt != Type::I64 {
+                return Err(format!(
+                    "operações bit a bit só funcionam com int, mas receberam {} e {}",
+                    lt, rt
+                ));
+            }
+            Type::I64
+        }
+        Lt | Le | Gt | Ge => {
+            if lt != rt || !matches!(lt, Type::I64 | Type::F64 | Type::Str) {
+                return Err(mismatch(lt, rt, "comparação"));
+            }
+            Type::Bool
+        }
+        Eq | Ne => {
+            if lt != rt || !matches!(lt, Type::I64 | Type::F64 | Type::Bool | Type::Str) {
+                return Err(mismatch(lt, rt, "comparação"));
+            }
+            Type::Bool
+        }
+    })
+}
+
 /// Dá ids novos (a partir de `next`) a todas as expressões destes comandos.
 fn renumber_block(stmts: &mut [Stmt], next: &mut usize) {
     for s in stmts {
@@ -617,6 +788,16 @@ fn renumber_stmt(s: &mut Stmt, next: &mut usize) {
     match &mut s.kind {
         StmtKind::Assign { value, .. } => renumber_expr(value, next),
         StmtKind::Expr(e) => renumber_expr(e, next),
+        StmtKind::IndexAssign {
+            target,
+            index,
+            value,
+            ..
+        } => {
+            renumber_expr(target, next);
+            renumber_expr(index, next);
+            renumber_expr(value, next);
+        }
         StmtKind::If {
             branches,
             else_body,
@@ -647,7 +828,13 @@ fn renumber_expr(e: &mut Expr, next: &mut usize) {
             renumber_expr(l, next);
             renumber_expr(r, next);
         }
-        ExprKind::Call(_, args) => {
+        ExprKind::Call(_, args) | ExprKind::List(args) => {
+            for a in args {
+                renumber_expr(a, next);
+            }
+        }
+        ExprKind::Method(obj, _, args) => {
+            renumber_expr(obj, next);
             for a in args {
                 renumber_expr(a, next);
             }

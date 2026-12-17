@@ -26,6 +26,7 @@ linguagem funcionar de ponta a ponta. Ela vai crescer junto com o NyxOS.
 | `float` | número com casas decimais (64 bits) | `3.14`, `1.0`    |
 | `bool`  | verdadeiro ou falso                 | `true`, `false`  |
 | `str`   | texto UTF-8 (veja [Textos](#textos)) | `"olá"`          |
+| `list[T]` | lista de itens do tipo T (veja [Listas](#listas)) | `[1, 2, 3]` |
 
 Não existe conversão automática entre `int` e `float`. Para converter:
 `float(x)` e `int(y)` (este último corta as casas decimais).
@@ -184,6 +185,33 @@ s += "!"        # junta no fim
   texto, como no Python.
 - Juntar textos cria memória nova. Na v0, essa memória não é liberada.
 
+## Listas
+
+Uma lista guarda itens do mesmo tipo, lado a lado na memória. O tipo se
+escreve `list[int]`, `list[str]`, `list[list[float]]`...
+
+```nyx
+l = [10, 20, 30]        # list[int]
+len(l)                  # 3
+l[0]                    # 10
+l[-1]                   # 30      (negativo conta do fim)
+l[1] = 25               # troca um item
+l[0] += 5               # conta num item
+l.append(40)            # põe no fim
+l.pop()                 # tira e devolve o último (40)
+print(l)                # [15, 25, 30]
+nomes: list[str] = []   # lista vazia precisa do tipo
+```
+
+- **Compartilhada, como no Python:** `b = a` faz `b` e `a` serem a mesma lista;
+  `b.append(1)` aparece nas duas. Passar uma lista para uma função também.
+- Índice fora da lista ou `pop()` numa lista vazia param o programa com a
+  linha do erro.
+- `print` mostra textos dentro de listas entre aspas: `['Ana', 'Bia']`.
+- A lista cresce dobrando de capacidade, então `append` custa, na média, uma
+  cópia de item só. Na v0, a memória das listas não é liberada.
+- Ainda não existem pedaços de lista (`l[1:3]`), `==` entre listas nem `for`.
+
 ## Funções embutidas
 
 | Função       | O que faz                                                    |
@@ -192,7 +220,7 @@ s += "!"        # junta no fim
 | `int(x)`     | `float` → `int` (corta as casas) ou `str` → `int` (`int("42")`) |
 | `float(x)`   | `int` → `float` ou `str` → `float` (`float("2.5")`)          |
 | `str(x)`     | `int`, `float` ou `bool` → `str` (`str(42)` = `"42"`)        |
-| `len(s)`     | tamanho do texto em bytes                                    |
+| `len(x)`     | tamanho do texto em bytes, ou quantos itens a lista tem      |
 | `ord(c)`     | código Unicode de um caractere (`ord("A")` = 65)             |
 | `chr(n)`     | caractere de um código Unicode (`chr(65)` = `"A"`)           |
 
@@ -200,7 +228,7 @@ s += "!"        # junta no fim
 
 ## Fora da v0 (próximas versões)
 
-Listas e arrays, structs, enums com `match`, dicionários, leitura de arquivos,
+Structs, enums com `match`, dicionários, leitura de arquivos,
 liberação de memória, módulos, ponteiros e acesso direto
 à memória, assembly embutido, chamada de funções C (FFI), concorrência, e
 compilação sem sistema operacional por baixo (para o NyxOS).

@@ -4,7 +4,7 @@
 //! Estratégia simples e robusta: cada variável vira um `alloca` no começo da
 //! função; o otimizador do LLVM (mem2reg) promove tudo para registradores.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
@@ -24,6 +24,8 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
         ret_ty: Type::Unit,
         is_main: false,
         self_call: None,
+        printers: HashSet::new(),
+        printer_code: String::new(),
     };
     let mut body = String::new();
     for f in &checked.fns {
@@ -45,6 +47,7 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
     }
     ir.push_str(RUNTIME_DECLS);
     ir.push_str(HELPERS);
+    ir.push_str(&g.printer_code);
     ir.push('\n');
     ir.push_str(&body);
     ir
@@ -53,6 +56,8 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
 const RUNTIME_DECLS: &str = "
 ; Um texto: endereço dos bytes (UTF-8, sem \\0 no fim) e tamanho em bytes.
 %nyx.str = type { ptr, i64 }
+; Uma lista é um ptr para isto: itens lado a lado, quantos tem, quantos cabem.
+%nyx.list = type { ptr, i64, i64 }
 
 declare void @nyx_print_i64(i64)
 declare void @nyx_print_f64(double)
@@ -68,6 +73,14 @@ declare double @nyx_str_to_f64(ptr, i64, i64)
 declare i64 @nyx_ord(ptr, i64, i64)
 declare void @nyx_chr(i64, i64, ptr)
 declare void @nyx_erro_indice(i64, i64, i64) noreturn cold
+declare void @nyx_erro_indice_lista(i64, i64, i64) noreturn cold
+declare void @nyx_erro_pop_vazia(i64) noreturn cold
+declare ptr @nyx_list_new(i64, i64)
+declare void @nyx_list_grow(ptr, i64) cold
+declare void @nyx_print_abre()
+declare void @nyx_print_fecha()
+declare void @nyx_print_virgula()
+declare void @nyx_print_repr_str(ptr, i64)
 declare ptr @malloc(i64)
 declare i32 @memcmp(ptr, ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
@@ -188,6 +201,69 @@ entry:
   ret %nyx.str %r
 }
 
+; Endereço do item i da lista (cada item com `tam` bytes). Índice negativo
+; conta do fim; fora da lista, para o programa com a linha do erro.
+define internal ptr @nyx_list_slot(ptr %l, i64 %i, i64 %tam, i64 %linha) {
+entry:
+  %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
+  %n = load i64, ptr %pn
+  %negativo = icmp slt i64 %i, 0
+  %do_fim = add i64 %i, %n
+  %j = select i1 %negativo, i64 %do_fim, i64 %i
+  %dentro = icmp ult i64 %j, %n
+  br i1 %dentro, label %ok, label %erro
+erro:
+  call void @nyx_erro_indice_lista(i64 %i, i64 %n, i64 %linha)
+  unreachable
+ok:
+  %dados = load ptr, ptr %l
+  %bytes = mul i64 %j, %tam
+  %q = getelementptr i8, ptr %dados, i64 %bytes
+  ret ptr %q
+}
+
+; l.append(x), parte 1: abre espaço no fim (crescendo se encheu) e devolve o
+; endereço do item novo. Quem chama guarda o valor lá.
+define internal ptr @nyx_list_push(ptr %l, i64 %tam) {
+entry:
+  %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
+  %pcap = getelementptr %nyx.list, ptr %l, i32 0, i32 2
+  %n = load i64, ptr %pn
+  %cap = load i64, ptr %pcap
+  %cheia = icmp eq i64 %n, %cap
+  br i1 %cheia, label %cresce, label %guarda
+cresce:
+  call void @nyx_list_grow(ptr %l, i64 %tam)
+  br label %guarda
+guarda:
+  %n1 = add i64 %n, 1
+  store i64 %n1, ptr %pn
+  %dados = load ptr, ptr %l
+  %bytes = mul i64 %n, %tam
+  %q = getelementptr i8, ptr %dados, i64 %bytes
+  ret ptr %q
+}
+
+; l.pop(): tira o último item e devolve o endereço dele (quem chama lê o valor
+; logo em seguida, antes de qualquer append escrever por cima).
+define internal ptr @nyx_list_pop(ptr %l, i64 %tam, i64 %linha) {
+entry:
+  %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
+  %n = load i64, ptr %pn
+  %vazia = icmp eq i64 %n, 0
+  br i1 %vazia, label %erro, label %ok
+erro:
+  call void @nyx_erro_pop_vazia(i64 %linha)
+  unreachable
+ok:
+  %n1 = sub i64 %n, 1
+  store i64 %n1, ptr %pn
+  %dados = load ptr, ptr %l
+  %bytes = mul i64 %n1, %tam
+  %q = getelementptr i8, ptr %dados, i64 %bytes
+  ret ptr %q
+}
+
 ; b ** e com inteiros: potência por quadrados (13 = 1101 em binário,
 ; então 3 ** 13 = 3^1 * 3^4 * 3^8). Expoente negativo: 1 e -1 dão 1 ou -1,
 ; o resto dá 0 (o valor de verdade fica entre 0 e 1).
@@ -236,24 +312,40 @@ entry:
 }
 "#;
 
-fn llty(t: Type) -> &'static str {
+fn llty(t: &Type) -> &'static str {
     match t {
         Type::I64 => "i64",
         Type::F64 => "double",
         Type::Bool => "i1",
         Type::Str => "%nyx.str",
+        Type::List(_) => "ptr",
         Type::Unit => "void",
     }
 }
 
-fn zero(t: Type) -> &'static str {
+fn zero(t: &Type) -> &'static str {
     match t {
         Type::I64 => "0",
         Type::F64 => "0.0",
         Type::Bool => "false",
         Type::Str => "zeroinitializer",
+        Type::List(_) => "null",
         Type::Unit => "",
     }
+}
+
+/// Quantos bytes um item deste tipo ocupa dentro de uma lista.
+fn item_size(t: &Type) -> usize {
+    match t {
+        Type::Str => 16,
+        Type::Bool => 1,
+        _ => 8, // int, float e listas (um endereço)
+    }
+}
+
+/// Nome da função que imprime uma lista deste tipo: "nyx_print<list[int]>".
+fn printer_symbol(t: &Type) -> String {
+    format!("@\"nyx_print<{}>\"", t)
 }
 
 fn fn_symbol(name: &str) -> String {
@@ -277,6 +369,14 @@ fn stmt_calls(s: &Stmt, name: &str, targets: &Targets) -> bool {
     match &s.kind {
         StmtKind::Assign { value, .. } => expr_calls(value, name, targets),
         StmtKind::Expr(e) => expr_calls(e, name, targets),
+        StmtKind::IndexAssign {
+            target,
+            index,
+            value,
+            ..
+        } => [target, index, value]
+            .iter()
+            .any(|x| expr_calls(x, name, targets)),
         StmtKind::If {
             branches,
             else_body,
@@ -301,6 +401,10 @@ fn expr_calls(e: &Expr, name: &str, targets: &Targets) -> bool {
         ExprKind::Call(_, args) => {
             targets.get(&e.id).is_some_and(|t| t == name)
                 || args.iter().any(|a| expr_calls(a, name, targets))
+        }
+        ExprKind::List(items) => items.iter().any(|a| expr_calls(a, name, targets)),
+        ExprKind::Method(obj, _, args) => {
+            expr_calls(obj, name, targets) || args.iter().any(|a| expr_calls(a, name, targets))
         }
         ExprKind::Unary(_, x) => expr_calls(x, name, targets),
         ExprKind::Binary(_, l, r) => expr_calls(l, name, targets) || expr_calls(r, name, targets),
@@ -356,6 +460,9 @@ struct Gen<'a> {
     /// Enquanto gera uma função recursiva: (nome dela, símbolo para onde vão
     /// as chamadas a ela mesma). Fora disso, None.
     self_call: Option<(String, String)>,
+    /// Funções de impressão de listas já geradas (pelo tipo) e o código delas.
+    printers: HashSet<Type>,
+    printer_code: String,
 }
 
 impl<'a> Gen<'a> {
@@ -414,13 +521,13 @@ impl<'a> Gen<'a> {
                 continue;
             }
             let slot = format!("%v{}", i);
-            self.emit(&format!("{} = alloca {}", slot, llty(*ty)));
-            self.emit(&format!("store {} {}, ptr {}", llty(*ty), zero(*ty), slot));
-            self.vars.insert(name.clone(), (slot, *ty));
+            self.emit(&format!("{} = alloca {}", slot, llty(ty)));
+            self.emit(&format!("store {} {}, ptr {}", llty(ty), zero(ty), slot));
+            self.vars.insert(name.clone(), (slot, ty.clone()));
         }
         for (i, (name, ty)) in params.iter().enumerate() {
             let slot = &self.vars[name].0;
-            let line = format!("store {} %p{}, ptr {}", llty(*ty), i, slot);
+            let line = format!("store {} %p{}, ptr {}", llty(ty), i, slot);
             self.emit(&line);
         }
     }
@@ -445,21 +552,21 @@ impl<'a> Gen<'a> {
 
     fn emit_function(&mut self, f: &FnDef, symbol: &str, self_target: Option<String>) {
         let sig = &self.checked.sigs[&f.name];
-        self.ret_ty = sig.ret;
+        self.ret_ty = sig.ret.clone();
         self.is_main = false;
         self.self_call = self_target.map(|t| (f.name.clone(), t));
         let params: Vec<String> = sig
             .params
             .iter()
             .enumerate()
-            .map(|(i, t)| format!("{} %p{}", llty(*t), i))
+            .map(|(i, t)| format!("{} %p{}", llty(t), i))
             .collect();
         // internal: só o próprio programa chama esta função, o que libera o
         // otimizador para colar, mudar ou apagar a função.
         let _ = writeln!(
             self.out,
             "define internal {} {}({}) {{",
-            llty(sig.ret),
+            llty(&sig.ret),
             symbol,
             params.join(", ")
         );
@@ -467,7 +574,7 @@ impl<'a> Gen<'a> {
             .params
             .iter()
             .zip(&sig.params)
-            .map(|((n, _), t)| (n.clone(), *t))
+            .map(|((n, _), t)| (n.clone(), t.clone()))
             .collect();
         self.setup_locals(&f.name, &typed);
         self.block(&f.body);
@@ -476,7 +583,7 @@ impl<'a> Gen<'a> {
             if sig.ret == Type::Unit {
                 self.terminate("ret void");
             } else {
-                let line = format!("ret {} {}", llty(sig.ret), zero(sig.ret));
+                let line = format!("ret {} {}", llty(&sig.ret), zero(&sig.ret));
                 self.terminate(&line);
             }
         }
@@ -506,11 +613,17 @@ impl<'a> Gen<'a> {
             StmtKind::Assign { name, value, .. } => {
                 let v = self.expr(value);
                 let (slot, ty) = self.vars[name].clone();
-                self.emit(&format!("store {} {}, ptr {}", llty(ty), v.op, slot));
+                self.emit(&format!("store {} {}, ptr {}", llty(&ty), v.op, slot));
             }
             StmtKind::Expr(e) => {
                 self.expr(e);
             }
+            StmtKind::IndexAssign {
+                target,
+                index,
+                op,
+                value,
+            } => self.index_assign(target, index, *op, value, s.line),
             StmtKind::If {
                 branches,
                 else_body,
@@ -558,7 +671,7 @@ impl<'a> Gen<'a> {
                 match value {
                     Some(e) => {
                         let v = self.expr(e);
-                        self.terminate(&format!("ret {} {}", llty(v.ty), v.op));
+                        self.terminate(&format!("ret {} {}", llty(&v.ty), v.op));
                     }
                     None => self.terminate("ret void"),
                 }
@@ -575,7 +688,7 @@ impl<'a> Gen<'a> {
     }
 
     fn ty_of(&self, e: &Expr) -> Type {
-        self.checked.expr_types[e.id]
+        self.checked.expr_types[e.id].clone()
     }
 
     fn expr(&mut self, e: &Expr) -> Val {
@@ -607,13 +720,13 @@ impl<'a> Gen<'a> {
             ExprKind::Var(name) => {
                 let (slot, vty) = self.vars[name].clone();
                 let t = self.new_tmp();
-                self.emit(&format!("{} = load {}, ptr {}", t, llty(vty), slot));
+                self.emit(&format!("{} = load {}, ptr {}", t, llty(&vty), slot));
                 Val { op: t, ty: vty }
             }
             ExprKind::Unary(op, inner) => {
                 let v = self.expr(inner);
                 let t = self.new_tmp();
-                match (op, v.ty) {
+                match (op, &v.ty) {
                     (UnOp::Neg, Type::F64) => self.emit(&format!("{} = fneg double {}", t, v.op)),
                     (UnOp::Neg, _) => self.emit(&format!("{} = sub i64 0, {}", t, v.op)),
                     (UnOp::Not, _) => self.emit(&format!("{} = xor i1 {}, true", t, v.op)),
@@ -624,6 +737,15 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, ty),
             ExprKind::Call(name, args) => self.call(e.id, e.line, name, args, ty),
+            ExprKind::Index(value, index) if self.ty_of(value) != Type::Str => {
+                // item de lista: calcula o endereço e lê o valor de lá
+                let l = self.expr(value);
+                let i = self.expr(index);
+                let slot = self.list_slot(&l.op, &i.op, &ty, e.line);
+                let t = self.new_tmp();
+                self.emit(&format!("{} = load {}, ptr {}", t, llty(&ty), slot));
+                Val { op: t, ty }
+            }
             ExprKind::Index(value, index) => {
                 let s = self.expr(value);
                 let i = self.expr(index);
@@ -650,7 +772,204 @@ impl<'a> Gen<'a> {
                 ));
                 Val { op: t, ty }
             }
+            ExprKind::List(items) => self.list_literal(items, ty),
+            ExprKind::Method(obj, name, args) => self.method(obj, name, args, ty, e.line),
         }
+    }
+
+    /// Endereço do item `i` da lista `l`, cujos itens são do tipo `elem`.
+    fn list_slot(&mut self, l: &str, i: &str, elem: &Type, line: usize) -> String {
+        let t = self.new_tmp();
+        self.emit(&format!(
+            "{} = call ptr @nyx_list_slot(ptr {}, i64 {}, i64 {}, i64 {})",
+            t,
+            l,
+            i,
+            item_size(elem),
+            line
+        ));
+        t
+    }
+
+    /// [a, b, c]: calcula os itens, cria a lista com esse tamanho e guarda
+    /// cada item na sua posição.
+    fn list_literal(&mut self, items: &[Expr], ty: Type) -> Val {
+        let elem = ty.elem().unwrap().clone();
+        let vals: Vec<Val> = items.iter().map(|x| self.expr(x)).collect();
+        let l = self.new_tmp();
+        self.emit(&format!(
+            "{} = call ptr @nyx_list_new(i64 {}, i64 {})",
+            l,
+            item_size(&elem),
+            vals.len()
+        ));
+        if !vals.is_empty() {
+            let dados = self.new_tmp();
+            self.emit(&format!("{} = load ptr, ptr {}", dados, l));
+            for (k, v) in vals.iter().enumerate() {
+                let p = self.new_tmp();
+                let lt = llty(&elem);
+                self.emit(&format!(
+                    "{} = getelementptr {}, ptr {}, i64 {}",
+                    p, lt, dados, k
+                ));
+                self.emit(&format!("store {} {}, ptr {}", lt, v.op, p));
+            }
+        }
+        Val { op: l, ty }
+    }
+
+    /// lista.append(x) e lista.pop()
+    fn method(&mut self, obj: &Expr, name: &str, args: &[Expr], ty: Type, line: usize) -> Val {
+        let l = self.expr(obj);
+        let elem = l.ty.elem().unwrap().clone();
+        let lt = llty(&elem);
+        let size = item_size(&elem);
+        let slot = self.new_tmp();
+        if name == "append" {
+            let v = self.expr(&args[0]);
+            self.emit(&format!(
+                "{} = call ptr @nyx_list_push(ptr {}, i64 {})",
+                slot, l.op, size
+            ));
+            self.emit(&format!("store {} {}, ptr {}", lt, v.op, slot));
+            return Val {
+                op: String::new(),
+                ty,
+            };
+        }
+        // pop
+        self.emit(&format!(
+            "{} = call ptr @nyx_list_pop(ptr {}, i64 {}, i64 {})",
+            slot, l.op, size, line
+        ));
+        let t = self.new_tmp();
+        self.emit(&format!("{} = load {}, ptr {}", t, lt, slot));
+        Val { op: t, ty }
+    }
+
+    /// lista[i] = valor e lista[i] op= valor, na ordem do Python: em `l[i] = v`,
+    /// primeiro v; em `l[i] += v`, primeiro l[i] e depois v.
+    fn index_assign(
+        &mut self,
+        target: &Expr,
+        index: &Expr,
+        op: Option<BinOp>,
+        value: &Expr,
+        line: usize,
+    ) {
+        let elem = self.ty_of(target).elem().unwrap().clone();
+        let lt = llty(&elem);
+        let new = match op {
+            None => {
+                let v = self.expr(value);
+                let l = self.expr(target);
+                let i = self.expr(index);
+                let slot = self.list_slot(&l.op, &i.op, &elem, line);
+                self.emit(&format!("store {} {}, ptr {}", lt, v.op, slot));
+                return;
+            }
+            Some(op) => {
+                let l = self.expr(target);
+                let i = self.expr(index);
+                let slot = self.list_slot(&l.op, &i.op, &elem, line);
+                let old = self.new_tmp();
+                self.emit(&format!("{} = load {}, ptr {}", old, lt, slot));
+                let old = Val {
+                    op: old,
+                    ty: elem.clone(),
+                };
+                let v = self.expr(value);
+                let new = self.binary_vals(op, old, v, elem.clone());
+                // Endereço calculado de novo: o valor pode ter chamado uma
+                // função que fez a lista crescer (e mudar de lugar na memória).
+                // Sem chamadas no meio, o LLVM percebe que é o mesmo e reaproveita.
+                (self.list_slot(&l.op, &i.op, &elem, line), new)
+            }
+        };
+        self.emit(&format!("store {} {}, ptr {}", lt, new.1.op, new.0));
+    }
+
+    /// Imprime um valor sem pular linha. Textos dentro de listas aparecem
+    /// entre aspas (`repr`), como no Python: print(["a"]) mostra ['a'].
+    fn print_value(&mut self, v: &Val, repr: bool) {
+        match &v.ty {
+            Type::Str => {
+                let (p, n) = self.str_parts(v);
+                let f = if repr {
+                    "nyx_print_repr_str"
+                } else {
+                    "nyx_print_str"
+                };
+                self.emit(&format!("call void @{}(ptr {}, i64 {})", f, p, n));
+            }
+            Type::List(_) => {
+                let f = self.printer(&v.ty);
+                self.emit(&format!("call void {}(ptr {})", f, v.op));
+            }
+            Type::I64 => self.emit(&format!("call void @nyx_print_i64(i64 {})", v.op)),
+            Type::F64 => self.emit(&format!("call void @nyx_print_f64(double {})", v.op)),
+            _ => self.emit(&format!("call void @nyx_print_bool(i1 zeroext {})", v.op)),
+        }
+    }
+
+    /// Função que imprime uma lista do tipo `t`, gerada na primeira vez que
+    /// esse tipo é impresso. Lista de listas chama a função do tipo de dentro.
+    fn printer(&mut self, t: &Type) -> String {
+        let symbol = printer_symbol(t);
+        if !self.printers.insert(t.clone()) {
+            return symbol;
+        }
+        let elem = t.elem().unwrap().clone();
+        let lt = llty(&elem);
+        // Guarda o estado da função que está sendo gerada agora, monta esta
+        // num `out` vazio e depois devolve tudo como estava.
+        let saved = (
+            std::mem::take(&mut self.out),
+            self.tmp,
+            self.cur_block.clone(),
+            self.terminated,
+        );
+        self.tmp = 0;
+        let _ = writeln!(self.out, "define internal void {}(ptr %l) {{", symbol);
+        self.start_block("entry");
+        self.emit("call void @nyx_print_abre()");
+        self.emit("%pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1");
+        self.emit("%n = load i64, ptr %pn");
+        self.emit("%dados = load ptr, ptr %l");
+        self.terminate("br label %laco");
+        self.start_block("laco");
+        self.emit("%i = phi i64 [ 0, %entry ], [ %i2, %proximo ]");
+        self.emit("%acabou = icmp sge i64 %i, %n");
+        self.terminate("br i1 %acabou, label %fim, label %corpo");
+        self.start_block("corpo");
+        self.emit("%primeiro = icmp eq i64 %i, 0");
+        self.terminate("br i1 %primeiro, label %item, label %virgula");
+        self.start_block("virgula");
+        self.emit("call void @nyx_print_virgula()");
+        self.terminate("br label %item");
+        self.start_block("item");
+        self.emit(&format!("%p = getelementptr {}, ptr %dados, i64 %i", lt));
+        self.emit(&format!("%v = load {}, ptr %p", lt));
+        let v = Val {
+            op: "%v".into(),
+            ty: elem,
+        };
+        self.print_value(&v, true);
+        self.terminate("br label %proximo");
+        self.start_block("proximo");
+        self.emit("%i2 = add i64 %i, 1");
+        self.terminate("br label %laco");
+        self.start_block("fim");
+        self.emit("call void @nyx_print_fecha()");
+        self.terminate("ret void");
+        self.out.push_str("}\n\n");
+        let code = std::mem::replace(&mut self.out, saved.0);
+        self.printer_code.push_str(&code);
+        self.tmp = saved.1;
+        self.cur_block = saved.2;
+        self.terminated = saved.3;
+        symbol
     }
 
     fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, ty: Type) -> Val {
@@ -660,6 +979,12 @@ impl<'a> Gen<'a> {
         }
         let a = self.expr(l);
         let b = self.expr(r);
+        self.binary_vals(op, a, b, ty)
+    }
+
+    /// Conta entre dois valores já calculados (usada também por `l[i] += v`).
+    fn binary_vals(&mut self, op: BinOp, a: Val, b: Val, ty: Type) -> Val {
+        use BinOp::*;
         if a.ty == Type::Str {
             return self.str_binary(op, &a, &b);
         }
@@ -708,7 +1033,7 @@ impl<'a> Gen<'a> {
         }
 
         let t = self.new_tmp();
-        let lt = llty(a.ty);
+        let lt = llty(&a.ty);
         let inst = match (op, float) {
             (Add, false) => format!("add i64 {}, {}", a.op, b.op),
             (Sub, false) => format!("sub i64 {}, {}", a.op, b.op),
@@ -835,10 +1160,18 @@ impl<'a> Gen<'a> {
     /// As funções embutidas de um argumento: int, float, len, str, ord, chr.
     fn builtin(&mut self, name: &str, v: Val, ty: Type, line: usize) -> Val {
         let t = self.new_tmp();
-        match (name, v.ty) {
+        match (name, &v.ty) {
             ("int", Type::F64) => self.emit(&format!("{} = fptosi double {} to i64", t, v.op)),
             ("float", Type::I64) => self.emit(&format!("{} = sitofp i64 {} to double", t, v.op)),
             ("str", Type::Str) => return v,
+            ("len", Type::List(_)) => {
+                let pn = self.new_tmp();
+                self.emit(&format!(
+                    "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
+                    pn, v.op
+                ));
+                self.emit(&format!("{} = load i64, ptr {}", t, pn));
+            }
             ("len", _) => self.emit(&format!("{} = extractvalue %nyx.str {}, 1", t, v.op)),
             ("int", _) | ("float", _) | ("ord", _) => {
                 // texto -> número, no runtime (que mostra a linha se falhar)
@@ -891,22 +1224,7 @@ impl<'a> Gen<'a> {
                         self.emit("call void @nyx_print_sep()");
                     }
                     let v = self.expr(a);
-                    if v.ty == Type::Str {
-                        let (p, n) = self.str_parts(&v);
-                        self.emit(&format!("call void @nyx_print_str(ptr {}, i64 {})", p, n));
-                        continue;
-                    }
-                    let f = match v.ty {
-                        Type::I64 => "nyx_print_i64",
-                        Type::F64 => "nyx_print_f64",
-                        _ => "nyx_print_bool",
-                    };
-                    let arg = if v.ty == Type::Bool {
-                        "i1 zeroext"
-                    } else {
-                        llty(v.ty)
-                    };
-                    self.emit(&format!("call void @{}({} {})", f, arg, v.op));
+                    self.print_value(&v, false);
                 }
                 self.emit("call void @nyx_print_end()");
                 Val {
@@ -922,7 +1240,7 @@ impl<'a> Gen<'a> {
                 let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
                 let arglist: Vec<String> = vals
                     .iter()
-                    .map(|v| format!("{} {}", llty(v.ty), v.op))
+                    .map(|v| format!("{} {}", llty(&v.ty), v.op))
                     .collect();
                 // Chamada a si mesma dentro de uma função recursiva: vai para a outra cópia.
                 let target = match &self.self_call {
@@ -940,7 +1258,7 @@ impl<'a> Gen<'a> {
                     self.emit(&format!(
                         "{} = call {} {}({})",
                         t,
-                        llty(ty),
+                        llty(&ty),
                         target,
                         arglist.join(", ")
                     ));
