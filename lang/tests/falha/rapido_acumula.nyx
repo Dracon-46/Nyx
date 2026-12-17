@@ -1,0 +1,4 @@
+total = 9223372036854775000
+for i in range(1000):
+    total += i % 10
+print(total)

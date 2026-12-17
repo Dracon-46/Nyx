@@ -1,0 +1,28 @@
+# if que escolhe entre duas contas: o lado não escolhido pode estourar sem
+# problema, porque não foi pedido.
+grande = 9223372036854775807
+x = 0
+if grande > 0:
+    x = grande - 1
+else:
+    x = grande * 2
+print(x)
+y = 5
+if y > 100:
+    y = grande + 1
+print(y)
+m = 0
+for i in range(10):
+    if i % 3 == 0:
+        m = m * 2 + 1
+    else:
+        m = m / 2
+print(m)
+a = 7
+b = 3
+maior = 0
+if a > b:
+    maior = a
+else:
+    maior = b
+print(maior)

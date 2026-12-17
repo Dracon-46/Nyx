@@ -1,0 +1,5 @@
+l = [1, 2, 3]
+s = 0
+for i in range(4):
+    s += l[i]
+print(s)

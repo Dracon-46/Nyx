@@ -9,6 +9,7 @@ use std::fmt::Write;
 
 use crate::ast::*;
 use crate::checker::{Checked, MAIN};
+use crate::rapido::{self, Indice, Plano};
 
 /// `files`: o nome de cada arquivo do programa, para os erros em tempo de
 /// execução dizerem onde aconteceram (veja loader.rs).
@@ -29,6 +30,9 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
         printers: HashSet::new(),
         printer_code: String::new(),
         pure: crate::pure::pure_functions(checked),
+        rapido: None,
+        divisao_exata: None,
+        mascara: None,
     };
     let mut body = String::new();
     for f in &checked.fns {
@@ -103,8 +107,39 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
     ir.push_str(&g.printer_code);
     ir.push('\n');
     ir.push_str(&body);
+    ir.push_str(TBAA);
     ir
 }
+
+/// Marcas de memória (TBAA, "type-based alias analysis"). Cada leitura ou
+/// escrita marcada diz ao LLVM de que pedaço de memória ela é. Duas marcas
+/// diferentes nunca são a mesma memória: gravar um item de lista não muda o
+/// tamanho da lista, então o LLVM não precisa ler o tamanho de novo a cada
+/// volta de um laço. O C não sabe disso (um ponteiro pode apontar para
+/// qualquer coisa); a Nyx sabe, porque cada lista, item e campo tem o seu
+/// lugar separado.
+///
+/// Regra de segurança: uma marca só vai num acesso que é, com certeza,
+/// àquela memória. Um acesso sem marca pode ser a qualquer memória (o LLVM
+/// supõe o pior), então faltar marca só deixa mais lento, nunca errado.
+const TB_DADOS: &str = ", !tbaa !9001"; // cabeçalho da lista: endereço dos itens
+const TB_TAM: &str = ", !tbaa !9002"; // cabeçalho da lista: quantos itens tem
+const TB_ITEM: &str = ", !tbaa !9004"; // um item de lista
+const TB_CAMPO: &str = ", !tbaa !9005"; // um campo de struct
+
+const TBAA: &str = "
+!9000 = !{!\"Nyx\"}
+!9010 = !{!\"lista.dados\", !9000, i64 0}
+!9011 = !{!\"lista.tamanho\", !9000, i64 0}
+!9012 = !{!\"lista.capacidade\", !9000, i64 0}
+!9013 = !{!\"lista.item\", !9000, i64 0}
+!9014 = !{!\"struct.campo\", !9000, i64 0}
+!9001 = !{!9010, !9010, i64 0}
+!9002 = !{!9011, !9011, i64 0}
+!9003 = !{!9012, !9012, i64 0}
+!9004 = !{!9013, !9013, i64 0}
+!9005 = !{!9014, !9014, i64 0}
+";
 
 const RUNTIME_DECLS: &str = "
 ; Um texto: endereço dos bytes (UTF-8, sem \\0 no fim) e tamanho em bytes.
@@ -138,14 +173,16 @@ declare void @nyx_erro_estouro(i64) noreturn cold nounwind memory(none)
 declare void @nyx_erro_divisao_zero(i64) noreturn cold nounwind memory(none)
 declare void @nyx_erro_deslocamento(i64, i64) noreturn cold nounwind memory(none)
 declare void @nyx_erro_float_int(double, i64) noreturn cold nounwind memory(none)
-declare ptr @nyx_list_new(i64, i64)
+; As listas que o runtime cria nunca são nulas e sempre têm o cabeçalho
+; inteiro (24 bytes): o LLVM pode ler o tamanho delas antes de um laço.
+declare noalias nonnull align 8 dereferenceable(24) ptr @nyx_list_new(i64, i64)
 declare void @nyx_list_grow(ptr, i64) cold
 declare void @nyx_print_abre()
 declare void @nyx_print_fecha()
 declare void @nyx_print_virgula()
 declare void @nyx_print_repr_str(ptr, i64)
 declare void @nyx_init(i32, ptr)
-declare ptr @nyx_args()
+declare nonnull align 8 dereferenceable(24) ptr @nyx_args()
 declare void @nyx_read_file(ptr, i64, i64, ptr)
 declare void @nyx_write_file(ptr, i64, ptr, i64, i64)
 declare void @nyx_exit(i64) noreturn
@@ -162,8 +199,8 @@ declare ptr @nyx_dict_get_int(ptr, i64, i64)
 declare ptr @nyx_dict_get_str(ptr, ptr, i64, i64)
 declare ptr @nyx_dict_key_at(ptr, i64)
 declare ptr @nyx_dict_value_at(ptr, i64)
-declare ptr @nyx_dict_keys(ptr)
-declare ptr @nyx_dict_values(ptr)
+declare noalias nonnull align 8 dereferenceable(24) ptr @nyx_dict_keys(ptr)
+declare noalias nonnull align 8 dereferenceable(24) ptr @nyx_dict_values(ptr)
 declare zeroext i1 @nyx_str_contains(ptr, i64, ptr, i64)
 declare ptr @nyx_aloca(i64)
 declare i32 @memcmp(ptr, ptr, i64)
@@ -293,7 +330,7 @@ entry:
 define internal ptr @nyx_list_slot(ptr %l, i64 %i, i64 %tam, i64 %linha) {
 entry:
   %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
-  %n = load i64, ptr %pn
+  %n = load i64, ptr %pn, !tbaa !9002
   %negativo = icmp slt i64 %i, 0
   %do_fim = add i64 %i, %n
   %j = select i1 %negativo, i64 %do_fim, i64 %i
@@ -303,7 +340,7 @@ erro:
   call void @nyx_erro_indice_lista(i64 %i, i64 %n, i64 %linha)
   unreachable
 ok:
-  %dados = load ptr, ptr %l
+  %dados = load ptr, ptr %l, !tbaa !9001
   %bytes = mul i64 %j, %tam
   %q = getelementptr i8, ptr %dados, i64 %bytes
   ret ptr %q
@@ -315,8 +352,8 @@ define internal ptr @nyx_list_push(ptr %l, i64 %tam) {
 entry:
   %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
   %pcap = getelementptr %nyx.list, ptr %l, i32 0, i32 2
-  %n = load i64, ptr %pn
-  %cap = load i64, ptr %pcap
+  %n = load i64, ptr %pn, !tbaa !9002
+  %cap = load i64, ptr %pcap, !tbaa !9003
   %cheia = icmp eq i64 %n, %cap
   br i1 %cheia, label %cresce, label %guarda
 cresce:
@@ -324,8 +361,8 @@ cresce:
   br label %guarda
 guarda:
   %n1 = add i64 %n, 1
-  store i64 %n1, ptr %pn
-  %dados = load ptr, ptr %l
+  store i64 %n1, ptr %pn, !tbaa !9002
+  %dados = load ptr, ptr %l, !tbaa !9001
   %bytes = mul i64 %n, %tam
   %q = getelementptr i8, ptr %dados, i64 %bytes
   ret ptr %q
@@ -336,7 +373,7 @@ guarda:
 define internal ptr @nyx_list_pop(ptr %l, i64 %tam, i64 %linha) {
 entry:
   %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
-  %n = load i64, ptr %pn
+  %n = load i64, ptr %pn, !tbaa !9002
   %vazia = icmp eq i64 %n, 0
   br i1 %vazia, label %erro, label %ok
 erro:
@@ -344,8 +381,8 @@ erro:
   unreachable
 ok:
   %n1 = sub i64 %n, 1
-  store i64 %n1, ptr %pn
-  %dados = load ptr, ptr %l
+  store i64 %n1, ptr %pn, !tbaa !9002
+  %dados = load ptr, ptr %l, !tbaa !9001
   %bytes = mul i64 %n1, %tam
   %q = getelementptr i8, ptr %dados, i64 %bytes
   ret ptr %q
@@ -746,6 +783,62 @@ fn expr_calls(e: &Expr, name: &str, targets: &Targets) -> bool {
     }
 }
 
+/// Esta conta com int pode ser calculada mesmo sem ter sido pedida (o outro
+/// lado de um if), sem nunca parar o programa a não ser por estouro? Números,
+/// variáveis int, + - * e / % por um número fixo que não é 0 nem -1. Todas as
+/// contas na mesma linha (`linha`), para o erro de estouro mostrar a linha
+/// certa. `nos` conta as contas, para não calcular demais à toa.
+fn conta_sem_parar(
+    e: &Expr,
+    linha: usize,
+    vars: &HashMap<String, (String, Type)>,
+    nos: &mut usize,
+) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) => true,
+        ExprKind::Var(n) => vars.get(n).is_some_and(|v| v.1 == Type::I64),
+        ExprKind::Unary(UnOp::Neg, x) => {
+            *nos += 1;
+            e.line == linha && conta_sem_parar(x, linha, vars, nos)
+        }
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, l, r) => {
+            *nos += 1;
+            e.line == linha
+                && conta_sem_parar(l, linha, vars, nos)
+                && conta_sem_parar(r, linha, vars, nos)
+        }
+        ExprKind::Binary(BinOp::Div | BinOp::Rem, l, r) => {
+            *nos += 1;
+            matches!(r.kind, ExprKind::Int(k) if k != 0 && k != -1)
+                && e.line == linha
+                && conta_sem_parar(l, linha, vars, nos)
+        }
+        _ => false,
+    }
+}
+
+/// Valor de uma conta de `conta_sem_parar` com todas as variáveis valendo 0,
+/// ou None se ela estoura assim (ex.: 9223372036854775807 + 1).
+fn conta_com_zero(e: &Expr) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Int(k) => Some(*k),
+        ExprKind::Var(_) => Some(0),
+        ExprKind::Unary(UnOp::Neg, x) => conta_com_zero(x)?.checked_neg(),
+        ExprKind::Binary(op, l, r) => {
+            let (a, b) = (conta_com_zero(l)?, conta_com_zero(r)?);
+            match op {
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
+                BinOp::Div => a.checked_div(b),
+                BinOp::Rem => a.checked_rem(b),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 fn encode_string(s: &str) -> (String, usize) {
     let mut out = String::new();
     let bytes = s.as_bytes();
@@ -787,6 +880,25 @@ struct Gen<'a> {
     /// Funções de impressão de listas já geradas (pelo tipo) e o código delas.
     printers: HashSet<Type>,
     printer_code: String,
+    /// Enquanto gera a cópia rápida de um laço (veja rapido.rs): o que foi
+    /// conferido antes dele. Fora disso, None.
+    rapido: Option<Rapido>,
+    /// Enquanto calcula o lado `sim` de um `if x % k == 0` que virou select:
+    /// (x, k). Ali x / k é exata.
+    divisao_exata: Option<(String, i64)>,
+    /// Enquanto calcula o aviso de estouro de um lado de if_select: o i1
+    /// que diz se esse lado foi escolhido. Fora dele, as variáveis valem 0.
+    mascara: Option<String>,
+}
+
+/// O que vale dentro da cópia rápida de um laço.
+struct Rapido {
+    /// a variável do laço, que fica em [0, 2^31)
+    var: String,
+    plano: Plano,
+    /// por acesso (chave de rapido.rs): o endereço dos itens da lista e a
+    /// base do índice, calculados antes do laço
+    listas: HashMap<String, (String, Option<String>)>,
 }
 
 impl<'a> Gen<'a> {
@@ -944,6 +1056,24 @@ impl<'a> Gen<'a> {
 
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
+            StmtKind::Assign { name, value, .. }
+                if self
+                    .rapido
+                    .as_ref()
+                    .is_some_and(|r| r.plano.acumulador(name)) =>
+            {
+                // cópia rápida: x += conta, que já se sabe que não estoura
+                let ExprKind::Binary(op, _, r) = &value.kind else {
+                    unreachable!("rapido.rs só aceita x += e e x -= e")
+                };
+                let d = self.expr(r);
+                let (slot, _) = self.vars[name].clone();
+                let (x, t) = (self.new_tmp(), self.new_tmp());
+                self.emit(&format!("{} = load i64, ptr {}", x, slot));
+                let f = if *op == BinOp::Sub { "sub" } else { "add" };
+                self.emit(&format!("{} = {} nsw i64 {}, {}", t, f, x, d.op));
+                self.emit(&format!("store i64 {}, ptr {}", t, slot));
+            }
             StmtKind::Assign { name, value, .. } => {
                 let v = self.expr(value);
                 let (slot, ty) = self.vars[name].clone();
@@ -967,6 +1097,13 @@ impl<'a> Gen<'a> {
             StmtKind::Match { value, cases } => self.match_stmt(value, cases),
             StmtKind::For { var, iter, body } => self.for_stmt(var, iter, body, s.line),
             StmtKind::Pass => {}
+            StmtKind::If {
+                branches,
+                else_body,
+            } if self.if_simples(branches, else_body).is_some() => {
+                let (nome, sim, nao) = self.if_simples(branches, else_body).unwrap();
+                self.if_select(&branches[0].0, &nome, sim, nao);
+            }
             StmtKind::If {
                 branches,
                 else_body,
@@ -1081,6 +1218,22 @@ impl<'a> Gen<'a> {
                 }
                 Val { op: t, ty }
             }
+            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl), l, r)
+                if self.sem_conferir(e) =>
+            {
+                // cópia rápida: o resultado cabe (rapido::faixa), sem conferir
+                let a = self.expr(l);
+                let b = self.expr(r);
+                let f = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    _ => "shl",
+                };
+                let t = self.new_tmp();
+                self.emit(&format!("{} = {} nsw i64 {}, {}", t, f, a.op, b.op));
+                Val { op: t, ty }
+            }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, ty, e.line),
             ExprKind::Call(name, args) => self.call(e.id, e.line, name, args, ty),
             ExprKind::Index(value, index) if matches!(self.ty_of(value), Type::Dict(..)) => {
@@ -1113,11 +1266,15 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Index(value, index) if self.ty_of(value) != Type::Str => {
                 // item de lista: calcula o endereço e lê o valor de lá
-                let l = self.expr(value);
-                let i = self.expr(index);
-                let slot = self.list_slot(&l.op, &i.op, &ty, e.line);
+                let slot = self.slot_lista(value, index, &ty, e.line);
                 let t = self.new_tmp();
-                self.emit(&format!("{} = load {}, ptr {}", t, llty(&ty), slot));
+                self.emit(&format!(
+                    "{} = load {}, ptr {}{}",
+                    t,
+                    llty(&ty),
+                    slot,
+                    TB_ITEM
+                ));
                 Val { op: t, ty }
             }
             ExprKind::Index(value, index) => {
@@ -1158,7 +1315,13 @@ impl<'a> Gen<'a> {
                 let s = self.expr(obj);
                 let slot = self.field_slot(&s, field);
                 let t = self.new_tmp();
-                self.emit(&format!("{} = load {}, ptr {}", t, llty(&ty), slot));
+                self.emit(&format!(
+                    "{} = load {}, ptr {}{}",
+                    t,
+                    llty(&ty),
+                    slot,
+                    TB_CAMPO
+                ));
                 Val { op: t, ty }
             }
         }
@@ -1281,8 +1444,6 @@ impl<'a> Gen<'a> {
     /// item. A variável recebe uma cópia de i (ou do item) a cada volta, então
     /// mudá-la dentro do corpo não muda a contagem.
     fn for_stmt(&mut self, var: &str, iter: &Expr, body: &[Stmt], line: usize) {
-        let (slot, vty) = self.vars[var].clone();
-        let lt = llty(&vty);
         // O que é calculado uma vez só, antes do laço: (início, fim, passo) do
         // range, ou a coleção.
         let mut range: Option<(String, String, String)> = None;
@@ -1311,6 +1472,51 @@ impl<'a> Gen<'a> {
             }
             _ => coll = Some(self.expr(iter)),
         }
+        // Laço rápido (veja rapido.rs): range de 1 ou 2 números (passo 1).
+        if let Some((a, b, _)) = &range
+            && matches!(&iter.kind, ExprKind::Call(_, args) if args.len() <= 2)
+            && self.rapido.is_none()
+            && let Some(plano) = self.planeja(var, body)
+        {
+            let (a, b) = (a.clone(), b.clone());
+            let (ok, listas) = self.confere_rapido(&plano, &a, &b);
+            let rapido_l = self.new_label("laco_rapido");
+            let lento_l = self.new_label("laco_lento");
+            let fim = self.new_label("fim_laco");
+            self.terminate(&format!(
+                "br i1 {}, label %{}, label %{}",
+                ok, rapido_l, lento_l
+            ));
+            self.start_block(&rapido_l);
+            self.rapido = Some(Rapido {
+                var: var.to_string(),
+                plano,
+                listas,
+            });
+            self.laco(var, range.clone(), None, body, true);
+            self.rapido = None;
+            self.branch_to(&fim);
+            self.start_block(&lento_l);
+            self.laco(var, range, None, body, false);
+            self.branch_to(&fim);
+            self.start_block(&fim);
+            return;
+        }
+        self.laco(var, range, coll, body, false);
+    }
+
+    /// O laço em si, depois de calculado o range ou a coleção. `rapido`: a
+    /// cópia rápida, em que o range tem passo 1 e foi conferido antes.
+    fn laco(
+        &mut self,
+        var: &str,
+        range: Option<(String, String, String)>,
+        coll: Option<Val>,
+        body: &[Stmt],
+        rapido: bool,
+    ) {
+        let (slot, vty) = self.vars[var].clone();
+        let lt = llty(&vty);
         let test = self.new_label("for");
         let corpo = self.new_label("for_corpo");
         let passo = self.new_label("for_passo");
@@ -1331,6 +1537,9 @@ impl<'a> Gen<'a> {
         // Coleções: i < tamanho, lido a cada volta (a lista pode crescer).
         let cond = self.new_tmp();
         match (&range, &coll) {
+            (Some((_, b, _)), _) if rapido => {
+                self.emit(&format!("{} = icmp slt i64 {}, {}", cond, i, b));
+            }
             (Some((_, b, s)), _) => {
                 let (pos, lt_, gt_) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
                 self.emit(&format!("{} = icmp sgt i64 {}, 0", pos, s));
@@ -1353,7 +1562,7 @@ impl<'a> Gen<'a> {
                             "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
                             pn, c.op
                         ));
-                        self.emit(&format!("{} = load i64, ptr {}", n, pn));
+                        self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM));
                     }
                 }
                 self.emit(&format!("{} = icmp slt i64 {}, {}", cond, i, n));
@@ -1388,12 +1597,12 @@ impl<'a> Gen<'a> {
                     }
                     _ => {
                         let (dados, p) = (self.new_tmp(), self.new_tmp());
-                        self.emit(&format!("{} = load ptr, ptr {}", dados, c.op));
+                        self.emit(&format!("{} = load ptr, ptr {}{}", dados, c.op, TB_DADOS));
                         self.emit(&format!(
                             "{} = getelementptr {}, ptr {}, i64 {}",
                             p, lt, dados, i
                         ));
-                        self.emit(&format!("{} = load {}, ptr {}", x, lt, p));
+                        self.emit(&format!("{} = load {}, ptr {}{}", x, lt, p, TB_ITEM));
                     }
                 }
                 x
@@ -1406,7 +1615,11 @@ impl<'a> Gen<'a> {
         self.loops.pop();
         self.branch_to(&passo);
         self.start_block(&passo);
-        if range.is_some() {
+        if rapido {
+            // i < fim <= 2^31: i + 1 cabe
+            self.emit(&format!("{} = add nsw i64 {}, 1", i2, i));
+            self.terminate(&format!("br label %{}", test));
+        } else if range.is_some() {
             // O próximo valor não cabe no int: ele já passou do fim do range
             // (que cabe), então o laço acaba. Sem isso, o contador daria a
             // volta para o outro lado e o laço não terminaria.
@@ -1429,6 +1642,382 @@ impl<'a> Gen<'a> {
             self.terminate(&format!("br label %{}", test));
         }
         self.start_block(&end);
+    }
+
+    fn planeja(&self, var: &str, body: &[Stmt]) -> Option<Plano> {
+        let vars = &self.vars;
+        let tipo = |n: &str| vars.get(n).map(|(_, t)| t.clone());
+        rapido::planeja(var, body, self.checked, &self.pure, &tipo)
+    }
+
+    /// A conferência antes do laço rápido: um i1 que diz se a cópia rápida
+    /// pode ser usada, e, por acesso a lista, o endereço dos itens e a base
+    /// do índice. Nada aqui para o programa: uma conta que estoura só faz a
+    /// conferência dar falso (e o laço normal mostra o erro, se chegar nele).
+    fn confere_rapido(
+        &mut self,
+        plano: &Plano,
+        a: &str,
+        b: &str,
+    ) -> (String, HashMap<String, (String, Option<String>)>) {
+        let mut conds = Vec::new();
+        // tem volta, e o contador fica em [0, 2^31)
+        for c in [
+            format!("icmp slt i64 {}, {}", a, b),
+            format!("icmp sge i64 {}, 0", a),
+            format!("icmp sle i64 {}, {}", b, rapido::CONTADOR_MAX + 1),
+        ] {
+            let t = self.new_tmp();
+            self.emit(&format!("{} = {}", t, c));
+            conds.push(t);
+        }
+        // último valor do contador
+        let ult = self.new_tmp();
+        self.emit(&format!("{} = sub i64 {}, 1", ult, b));
+        // cabeçalho de cada lista, lido uma vez: o laço não muda nenhum
+        let mut cabecalhos: HashMap<String, (String, String)> = HashMap::new();
+        let mut listas = HashMap::new();
+        for ac in &plano.acessos {
+            let (dados, n) = match cabecalhos.get(&ac.lista) {
+                Some(x) => x.clone(),
+                None => {
+                    let (l, pn, n, dados) = (
+                        self.new_tmp(),
+                        self.new_tmp(),
+                        self.new_tmp(),
+                        self.new_tmp(),
+                    );
+                    let slot = self.vars[&ac.lista].0.clone();
+                    self.emit(&format!("{} = load ptr, ptr {}", l, slot));
+                    self.emit(&format!(
+                        "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
+                        pn, l
+                    ));
+                    self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM));
+                    self.emit(&format!("{} = load ptr, ptr {}{}", dados, l, TB_DADOS));
+                    cabecalhos.insert(ac.lista.clone(), (dados.clone(), n.clone()));
+                    (dados, n)
+                }
+            };
+            match &ac.indice {
+                Indice::Contador { base, menos } => {
+                    let (primeiro, ultimo, base_val) = match base {
+                        None => (a.to_string(), ult.clone(), None),
+                        Some(e) => {
+                            let (bv, bok) = self.expr_seguro(e);
+                            conds.push(bok);
+                            let f = if *menos { "ssub" } else { "sadd" };
+                            let mut ends = Vec::new();
+                            for x in [a.to_string(), ult.clone()] {
+                                let (r, v, o, no) = (
+                                    self.new_tmp(),
+                                    self.new_tmp(),
+                                    self.new_tmp(),
+                                    self.new_tmp(),
+                                );
+                                self.emit(&format!(
+                                    "{} = call {{ i64, i1 }} @llvm.{}.with.overflow.i64(i64 {}, i64 {})",
+                                    r, f, x, bv
+                                ));
+                                self.emit(&format!("{} = extractvalue {{ i64, i1 }} {}, 0", v, r));
+                                self.emit(&format!("{} = extractvalue {{ i64, i1 }} {}, 1", o, r));
+                                self.emit(&format!("{} = xor i1 {}, true", no, o));
+                                conds.push(no);
+                                ends.push(v);
+                            }
+                            (ends[0].clone(), ends[1].clone(), Some(bv))
+                        }
+                    };
+                    // o índice só cresce: basta a primeira e a última volta
+                    let (c1, c2) = (self.new_tmp(), self.new_tmp());
+                    self.emit(&format!("{} = icmp sge i64 {}, 0", c1, primeiro));
+                    self.emit(&format!("{} = icmp slt i64 {}, {}", c2, ultimo, n));
+                    conds.push(c1);
+                    conds.push(c2);
+                    listas.insert(ac.chave.clone(), (dados, base_val));
+                }
+                Indice::Faixa(_, hi) => {
+                    // o menor já é >= 0 (rapido.rs confere)
+                    let c = self.new_tmp();
+                    self.emit(&format!("{} = icmp slt i64 {}, {}", c, hi, n));
+                    conds.push(c);
+                    listas.insert(ac.chave.clone(), (dados, None));
+                }
+            }
+        }
+        // acumuladores: valor inicial + voltas * (menor/maior soma por volta)
+        // cabe no int. Conta em 128 bits, onde nada disso estoura.
+        if !plano.acumula.is_empty() {
+            let (t, tw) = (self.new_tmp(), self.new_tmp());
+            self.emit(&format!("{} = sub i64 {}, {}", t, b, a));
+            self.emit(&format!("{} = sext i64 {} to i128", tw, t));
+            for (nome, lo, hi) in &plano.acumula {
+                let slot = self.vars[nome].0.clone();
+                let (x0, xw) = (self.new_tmp(), self.new_tmp());
+                self.emit(&format!("{} = load i64, ptr {}", x0, slot));
+                self.emit(&format!("{} = sext i64 {} to i128", xw, x0));
+                for (k, cmp, lim) in [(hi, "sle", i64::MAX), (lo, "sge", i64::MIN)] {
+                    let (m, s2, c) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
+                    self.emit(&format!("{} = mul i128 {}, {}", m, tw, k));
+                    self.emit(&format!("{} = add i128 {}, {}", s2, xw, m));
+                    self.emit(&format!("{} = icmp {} i128 {}, {}", c, cmp, s2, lim));
+                    conds.push(c);
+                }
+            }
+        }
+        let mut ok = conds[0].clone();
+        for c in &conds[1..] {
+            let t = self.new_tmp();
+            self.emit(&format!("{} = and i1 {}, {}", t, ok, c));
+            ok = t;
+        }
+        (ok, listas)
+    }
+
+    /// Calcula uma conta de rapido::invariante sem parar o programa se ela
+    /// estourar: devolve o valor e um i1 que é falso se estourou.
+    fn expr_seguro(&mut self, e: &Expr) -> (String, String) {
+        match &e.kind {
+            ExprKind::Int(k) => (k.to_string(), "true".into()),
+            ExprKind::Var(n) => {
+                let t = self.new_tmp();
+                let slot = self.vars[n].0.clone();
+                self.emit(&format!("{} = load i64, ptr {}", t, slot));
+                // aviso de estouro de um lado de if que pode não ter sido
+                // escolhido: ali a variável vale 0 (veja if_select)
+                if let Some(m) = self.mascara.clone() {
+                    let z = self.new_tmp();
+                    self.emit(&format!("{} = select i1 {}, i64 {}, i64 0", z, m, t));
+                    return (z, "true".into());
+                }
+                (t, "true".into())
+            }
+            ExprKind::Unary(UnOp::Neg, x) => {
+                let zero = Expr {
+                    id: e.id,
+                    kind: ExprKind::Int(0),
+                    line: e.line,
+                    col: e.col,
+                };
+                self.conta_segura("ssub", &zero, x)
+            }
+            ExprKind::Binary(BinOp::Add, l, r) => self.conta_segura("sadd", l, r),
+            ExprKind::Binary(BinOp::Sub, l, r) => self.conta_segura("ssub", l, r),
+            ExprKind::Binary(BinOp::Mul, l, r) => self.conta_segura("smul", l, r),
+            // divisão e resto por um número fixo que não é 0 nem -1: nunca
+            // dão erro (veja `conta_sem_parar`)
+            ExprKind::Binary(op @ (BinOp::Div | BinOp::Rem), l, r) => {
+                let (a, ok) = self.expr_seguro(l);
+                let ExprKind::Int(k) = r.kind else {
+                    unreachable!("conta_sem_parar só aceita número fixo")
+                };
+                let t = self.new_tmp();
+                // `if x % k == 0: x = x / k`: a divisão é exata (sem resto),
+                // e o LLVM troca por um deslocamento só. Se o if não for por
+                // esse lado, o valor é descartado pelo select.
+                let exata = *op == BinOp::Div
+                    && matches!((&l.kind, &self.divisao_exata),
+                        (ExprKind::Var(n), Some((m, j))) if n == m && *j == k);
+                let f = match (op, exata) {
+                    (BinOp::Div, true) => "sdiv exact",
+                    (BinOp::Div, false) => "sdiv",
+                    _ => "srem",
+                };
+                self.emit(&format!("{} = {} i64 {}, {}", t, f, a, k));
+                (t, ok)
+            }
+            _ => unreachable!("rapido::invariante só aceita estas contas"),
+        }
+    }
+
+    fn conta_segura(&mut self, f: &str, l: &Expr, r: &Expr) -> (String, String) {
+        let (a, oka) = self.expr_seguro(l);
+        let (b, okb) = self.expr_seguro(r);
+        let (res, v, o, ok1, ok2) = (
+            self.new_tmp(),
+            self.new_tmp(),
+            self.new_tmp(),
+            self.new_tmp(),
+            self.new_tmp(),
+        );
+        self.emit(&format!(
+            "{} = call {{ i64, i1 }} @llvm.{}.with.overflow.i64(i64 {}, i64 {})",
+            res, f, a, b
+        ));
+        // Com um número fixo, o resultado sai de uma conta comum (que o
+        // LLVM faz com lea, 1 ciclo, em vez de imul, 3 ciclos) e o intrínseco
+        // só dá o aviso de estouro, que vira uma comparação.
+        if a.parse::<i64>().is_ok() || b.parse::<i64>().is_ok() {
+            let op = &f[1..];
+            self.emit(&format!("{} = {} i64 {}, {}", v, op, a, b));
+        } else {
+            self.emit(&format!("{} = extractvalue {{ i64, i1 }} {}, 0", v, res));
+        }
+        self.emit(&format!("{} = extractvalue {{ i64, i1 }} {}, 1", o, res));
+        self.emit(&format!("{} = and i1 {}, {}", ok1, oka, okb));
+        self.emit(&format!("{} = select i1 {}, i1 false, i1 {}", ok2, o, ok1));
+        (v, ok2)
+    }
+
+    /// `if c: x = conta` com `else: x = outra` (ou sem else), em que as
+    /// contas são com int e não podem dar outro erro além de estouro: devolve
+    /// (x, conta do if, conta do else). Esse if vira um `select`, sem desvio:
+    /// o processador calcula as duas contas e fica com uma, em vez de tentar
+    /// adivinhar o caminho (e errar metade das vezes, num caso como o de
+    /// Collatz). Só a conta escolhida tem o estouro conferido.
+    fn if_simples<'b>(
+        &self,
+        branches: &'b [(Expr, Vec<Stmt>)],
+        else_body: &'b Option<Vec<Stmt>>,
+    ) -> Option<(String, &'b Expr, Option<&'b Expr>)> {
+        let [(_, corpo)] = branches else { return None };
+        let atrib = |b: &'b [Stmt]| match b {
+            [
+                Stmt {
+                    kind: StmtKind::Assign { name, value, .. },
+                    ..
+                },
+            ] => Some((name, value)),
+            _ => None,
+        };
+        let (nome, sim) = atrib(corpo)?;
+        if self.vars.get(nome).map(|v| &v.1) != Some(&Type::I64) {
+            return None;
+        }
+        let nao = match else_body {
+            None => None,
+            Some(b) => {
+                let (n2, v2) = atrib(b)?;
+                if n2 != nome {
+                    return None;
+                }
+                Some(v2)
+            }
+        };
+        let ok = |e: &Expr| {
+            let mut nos = 0;
+            conta_sem_parar(e, e.line, &self.vars, &mut nos) && nos <= 8
+        };
+        if !ok(sim) || !nao.is_none_or(ok) {
+            return None;
+        }
+        if conta_com_zero(sim).is_none() || nao.is_some_and(|e| conta_com_zero(e).is_none()) {
+            return None;
+        }
+        Some((nome.clone(), sim, nao))
+    }
+
+    fn if_select(&mut self, cond: &Expr, nome: &str, sim: &Expr, nao: Option<&Expr>) {
+        let c = self.expr(cond);
+        // if x % k == 0 (veja expr_seguro)
+        if let ExprKind::Binary(BinOp::Eq, l, r) = &cond.kind
+            && let ExprKind::Binary(BinOp::Rem, x, k) = &l.kind
+            && let (ExprKind::Var(n), ExprKind::Int(k), ExprKind::Int(0)) =
+                (&x.kind, &k.kind, &r.kind)
+        {
+            self.divisao_exata = Some((n.clone(), *k));
+        }
+        let (v1, _) = self.expr_seguro(sim);
+        // O aviso de estouro de cada lado é calculado com as variáveis
+        // valendo 0 quando o lado não foi escolhido. Com 0 a conta não
+        // estoura (if_simples confere), então o aviso só acende no lado
+        // escolhido, e os dois podem ser juntados sem desvio: um desvio pelo
+        // lado escolhido erraria metade das vezes no processador.
+        self.mascara = Some(c.op.clone());
+        let (_, ok1) = self.expr_seguro(sim);
+        self.divisao_exata = None;
+        let slot = self.vars[nome].0.clone();
+        let (v2, ok2, l2) = match nao {
+            Some(e) => {
+                let (v, _) = {
+                    self.mascara = None;
+                    self.expr_seguro(e)
+                };
+                let nc = self.new_tmp();
+                self.emit(&format!("{} = xor i1 {}, true", nc, c.op));
+                self.mascara = Some(nc);
+                let (_, ok) = self.expr_seguro(e);
+                (v, ok, e.line)
+            }
+            None => {
+                let t = self.new_tmp();
+                self.emit(&format!("{} = load i64, ptr {}", t, slot));
+                (t, "true".to_string(), sim.line)
+            }
+        };
+        self.mascara = None;
+        let (v, ok) = (self.new_tmp(), self.new_tmp());
+        self.emit(&format!(
+            "{} = select i1 {}, i64 {}, i64 {}",
+            v, c.op, v1, v2
+        ));
+        self.emit(&format!("{} = and i1 {}, {}", ok, ok1, ok2));
+        if !(ok1 == "true" && ok2 == "true") {
+            let (bom, ruim) = (self.new_label("if_ok"), self.new_label("if_estouro"));
+            self.terminate(&format!("br i1 {}, label %{}, label %{}", ok, bom, ruim));
+            self.start_block(&ruim);
+            let linha = self.new_tmp();
+            self.emit(&format!(
+                "{} = select i1 {}, i64 {}, i64 {}",
+                linha, c.op, sim.line, l2
+            ));
+            self.emit(&format!("call void @nyx_erro_estouro(i64 {})", linha));
+            self.terminate("unreachable");
+            self.start_block(&bom);
+        }
+        self.emit(&format!("store i64 {}, ptr {}", v, slot));
+    }
+
+    /// Na cópia rápida: o endereço de `lista[indice]`, se esse acesso foi
+    /// conferido antes do laço (sem conferir de novo). None se não foi.
+    fn slot_rapido(&mut self, lista: &Expr, indice: &Expr, elem: &Type) -> Option<String> {
+        let ExprKind::Var(nome) = &lista.kind else {
+            return None;
+        };
+        let r = self.rapido.as_ref()?;
+        let chave = format!("{}[{}]", nome, rapido::chave(indice));
+        let (dados, base) = r.listas.get(&chave)?.clone();
+        let ac = r
+            .plano
+            .acessos
+            .iter()
+            .find(|a| a.chave == chave)?
+            .indice
+            .clone();
+        let var_slot = self.vars[&r.var].0.clone();
+        let idx = match ac {
+            Indice::Contador { menos, .. } => {
+                let iv = self.new_tmp();
+                self.emit(&format!("{} = load i64, ptr {}", iv, var_slot));
+                match base {
+                    None => iv,
+                    Some(bv) => {
+                        let t = self.new_tmp();
+                        let op = if menos { "sub" } else { "add" };
+                        self.emit(&format!("{} = {} nsw i64 {}, {}", t, op, iv, bv));
+                        t
+                    }
+                }
+            }
+            Indice::Faixa(..) => self.expr(indice).op,
+        };
+        let p = self.new_tmp();
+        self.emit(&format!(
+            "{} = getelementptr inbounds {}, ptr {}, i64 {}",
+            p,
+            llty(elem),
+            dados,
+            idx
+        ));
+        Some(p)
+    }
+
+    /// Na cópia rápida: esta conta com int tem resultado conhecido (veja
+    /// rapido::faixa), então não precisa conferir estouro?
+    fn sem_conferir(&self, e: &Expr) -> bool {
+        self.rapido
+            .as_ref()
+            .is_some_and(|r| rapido::faixa(e, &r.var).is_some())
     }
 
     /// Valor i1: o valor do match combina com este padrão?
@@ -1514,7 +2103,13 @@ impl<'a> Gen<'a> {
                 "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
                 f, st, p, k
             ));
-            self.emit(&format!("store {} {}, ptr {}", llty(&v.ty), v.op, f));
+            self.emit(&format!(
+                "store {} {}, ptr {}{}",
+                llty(&v.ty),
+                v.op,
+                f,
+                TB_CAMPO
+            ));
         }
         Val { op: p, ty }
     }
@@ -1547,7 +2142,7 @@ impl<'a> Gen<'a> {
             None => v,
             Some(op) => {
                 let old = self.new_tmp();
-                self.emit(&format!("{} = load {}, ptr {}", old, lt, slot));
+                self.emit(&format!("{} = load {}, ptr {}{}", old, lt, slot, TB_CAMPO));
                 let old = Val {
                     op: old,
                     ty: ft.clone(),
@@ -1556,7 +2151,21 @@ impl<'a> Gen<'a> {
                 self.binary_vals(op, old, v, ft.clone(), line)
             }
         };
-        self.emit(&format!("store {} {}, ptr {}", lt, new.op, slot));
+        self.emit(&format!(
+            "store {} {}, ptr {}{}",
+            lt, new.op, slot, TB_CAMPO
+        ));
+    }
+
+    /// Endereço de `lista[indice]`: sem conferir, se a cópia rápida do laço
+    /// já conferiu esse acesso; senão, calculando e conferindo.
+    fn slot_lista(&mut self, lista: &Expr, indice: &Expr, elem: &Type, line: usize) -> String {
+        if let Some(p) = self.slot_rapido(lista, indice, elem) {
+            return p;
+        }
+        let l = self.expr(lista);
+        let i = self.expr(indice);
+        self.list_slot(&l.op, &i.op, elem, line)
     }
 
     /// Endereço do item `i` da lista `l`, cujos itens são do tipo `elem`.
@@ -1587,7 +2196,7 @@ impl<'a> Gen<'a> {
         ));
         if !vals.is_empty() {
             let dados = self.new_tmp();
-            self.emit(&format!("{} = load ptr, ptr {}", dados, l));
+            self.emit(&format!("{} = load ptr, ptr {}{}", dados, l, TB_DADOS));
             for (k, v) in vals.iter().enumerate() {
                 let p = self.new_tmp();
                 let lt = llty(&elem);
@@ -1595,7 +2204,7 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr {}, ptr {}, i64 {}",
                     p, lt, dados, k
                 ));
-                self.emit(&format!("store {} {}, ptr {}", lt, v.op, p));
+                self.emit(&format!("store {} {}, ptr {}{}", lt, v.op, p, TB_ITEM));
             }
         }
         Val { op: l, ty }
@@ -1617,7 +2226,7 @@ impl<'a> Gen<'a> {
                 "{} = call ptr @nyx_list_push(ptr {}, i64 {})",
                 slot, l.op, size
             ));
-            self.emit(&format!("store {} {}, ptr {}", lt, v.op, slot));
+            self.emit(&format!("store {} {}, ptr {}{}", lt, v.op, slot, TB_ITEM));
             return Val {
                 op: String::new(),
                 ty,
@@ -1629,7 +2238,7 @@ impl<'a> Gen<'a> {
             slot, l.op, size, line
         ));
         let t = self.new_tmp();
-        self.emit(&format!("{} = load {}, ptr {}", t, lt, slot));
+        self.emit(&format!("{} = load {}, ptr {}{}", t, lt, slot, TB_ITEM));
         Val { op: t, ty }
     }
 
@@ -1651,18 +2260,28 @@ impl<'a> Gen<'a> {
         let new = match op {
             None => {
                 let v = self.expr(value);
-                let l = self.expr(target);
-                let i = self.expr(index);
-                let slot = self.list_slot(&l.op, &i.op, &elem, line);
-                self.emit(&format!("store {} {}, ptr {}", lt, v.op, slot));
+                let slot = self.slot_lista(target, index, &elem, line);
+                self.emit(&format!("store {} {}, ptr {}{}", lt, v.op, slot, TB_ITEM));
                 return;
             }
             Some(op) => {
+                if let Some(slot) = self.slot_rapido(target, index, &elem) {
+                    let old = self.new_tmp();
+                    self.emit(&format!("{} = load {}, ptr {}{}", old, lt, slot, TB_ITEM));
+                    let old = Val {
+                        op: old,
+                        ty: elem.clone(),
+                    };
+                    let v = self.expr(value);
+                    let new = self.binary_vals(op, old, v, elem.clone(), line);
+                    self.emit(&format!("store {} {}, ptr {}{}", lt, new.op, slot, TB_ITEM));
+                    return;
+                }
                 let l = self.expr(target);
                 let i = self.expr(index);
                 let slot = self.list_slot(&l.op, &i.op, &elem, line);
                 let old = self.new_tmp();
-                self.emit(&format!("{} = load {}, ptr {}", old, lt, slot));
+                self.emit(&format!("{} = load {}, ptr {}{}", old, lt, slot, TB_ITEM));
                 let old = Val {
                     op: old,
                     ty: elem.clone(),
@@ -1675,7 +2294,10 @@ impl<'a> Gen<'a> {
                 (self.list_slot(&l.op, &i.op, &elem, line), new)
             }
         };
-        self.emit(&format!("store {} {}, ptr {}", lt, new.1.op, new.0));
+        self.emit(&format!(
+            "store {} {}, ptr {}{}",
+            lt, new.1.op, new.0, TB_ITEM
+        ));
     }
 
     /// Chama a função `nyx_dict_{f}_int` ou `_str` do runtime (f é put, find
@@ -1793,8 +2415,8 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
                     pn, c.op
                 ));
-                self.emit(&format!("{} = load i64, ptr {}", n, pn));
-                self.emit(&format!("{} = load ptr, ptr {}", dados, c.op));
+                self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM));
+                self.emit(&format!("{} = load ptr, ptr {}{}", dados, c.op, TB_DADOS));
                 let antes = self.cur_block.clone();
                 let laco = self.new_label("in_laco");
                 let corpo = self.new_label("in_corpo");
@@ -1819,7 +2441,7 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr {}, ptr {}, i64 {}",
                     p, lt, dados, i
                 ));
-                self.emit(&format!("{} = load {}, ptr {}", item, lt, p));
+                self.emit(&format!("{} = load {}, ptr {}{}", item, lt, p, TB_ITEM));
                 let item = Val { op: item, ty: elem };
                 let igual = self.binary_vals(BinOp::Eq, item, x.clone(), Type::Bool, 0);
                 let corpo_fim = self.cur_block.clone();
@@ -2041,8 +2663,8 @@ impl<'a> Gen<'a> {
         let lt = llty(&elem);
         self.emit("call void @nyx_print_abre()");
         self.emit("%pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1");
-        self.emit("%n = load i64, ptr %pn");
-        self.emit("%dados = load ptr, ptr %l");
+        self.emit(&format!("%n = load i64, ptr %pn{}", TB_TAM));
+        self.emit(&format!("%dados = load ptr, ptr %l{}", TB_DADOS));
         self.terminate("br label %laco");
         self.start_block("laco");
         self.emit("%i = phi i64 [ 0, %entry ], [ %i2, %proximo ]");
@@ -2056,7 +2678,7 @@ impl<'a> Gen<'a> {
         self.terminate("br label %item");
         self.start_block("item");
         self.emit(&format!("%p = getelementptr {}, ptr %dados, i64 %i", lt));
-        self.emit(&format!("%v = load {}, ptr %p", lt));
+        self.emit(&format!("%v = load {}, ptr %p{}", lt, TB_ITEM));
         let v = Val {
             op: "%v".into(),
             ty: elem,
@@ -2302,7 +2924,7 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
                     pn, v.op
                 ));
-                self.emit(&format!("{} = load i64, ptr {}", t, pn));
+                self.emit(&format!("{} = load i64, ptr {}{}", t, pn, TB_TAM));
             }
             ("len", _) => self.emit(&format!("{} = extractvalue %nyx.str {}, 1", t, v.op)),
             ("int", _) | ("float", _) | ("ord", _) => {

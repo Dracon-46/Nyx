@@ -16,6 +16,7 @@ mod lexer;
 mod loader;
 mod parser;
 mod pure;
+mod rapido;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
