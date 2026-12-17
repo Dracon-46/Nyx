@@ -1,0 +1,13 @@
+[Token.Numero(valor=12), Token.Mais, Token.Nome(texto='x'), Token.Menos]
+número 12
+sinal
+nome x
+sinal
+8
+vogal espaço outro
+domingo dia útil sábado inválido
+verdade
+14
+Expr.Soma(a=Expr.Num(v=2), b=Expr.Mult(a=Expr.Num(v=3), b=Expr.Num(v=4)))
+true false
+Simbolo(tok=Token.Nome(texto='fib'), linha=3)

@@ -14,8 +14,8 @@ pub enum Type {
     /// list[T]. O Box guarda o tipo dos elementos em outro lugar da memória:
     /// sem ele, um tipo que contém um tipo teria tamanho infinito.
     List(Box<Type>),
-    /// Uma struct do programa, pelo nome: `Ponto`.
-    Struct(String),
+    /// Uma struct ou enum do programa, pelo nome: `Ponto`, `Token`.
+    Named(String),
 }
 
 impl Type {
@@ -41,7 +41,7 @@ impl fmt::Display for Type {
             Type::Str => write!(f, "str"),
             Type::Unit => write!(f, "()"),
             Type::List(e) => write!(f, "list[{}]", e),
-            Type::Struct(name) => write!(f, "{}", name),
+            Type::Named(name) => write!(f, "{}", name),
         }
     }
 }
@@ -130,6 +130,11 @@ pub enum StmtKind {
         op: Option<BinOp>,
         value: Expr,
     },
+    /// match valor: e os `case`, testados em ordem
+    Match {
+        value: Expr,
+        cases: Vec<Case>,
+    },
     If {
         branches: Vec<(Expr, Vec<Stmt>)>,
         else_body: Option<Vec<Stmt>>,
@@ -141,6 +146,30 @@ pub enum StmtKind {
     Return(Option<Expr>),
     Break,
     Continue,
+}
+
+/// case A | B: corpo
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub pats: Vec<Pattern>,
+    pub body: Vec<Stmt>,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    /// `_`: qualquer valor
+    Any,
+    Int(i64),
+    Str(String),
+    Bool(bool),
+    /// Token.Numero(v): a variante, e um nome para cada campo (`_` ignora)
+    Variant {
+        enum_name: String,
+        variant: String,
+        binds: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -173,9 +202,22 @@ pub struct StructDef {
     pub col: usize,
 }
 
+/// enum Token:
+///     Numero(valor: int)
+///     Mais
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub name: String,
+    /// variantes: nome e campos (vazio para as que não guardam nada)
+    pub variants: Vec<(String, Vec<(String, Type)>)>,
+    pub line: usize,
+    pub col: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub fns: Vec<FnDef>,
     pub main: Vec<Stmt>,
     pub expr_count: usize,

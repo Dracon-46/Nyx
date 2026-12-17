@@ -13,7 +13,7 @@
 //!   (monomorfização, como no Rust e nos templates de C++). Uma função
 //!   genérica que nunca é chamada não é verificada.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -41,6 +41,10 @@ pub struct Checked {
     pub call_targets: HashMap<usize, String>,
     /// As structs do programa, na ordem em que foram escritas.
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
+    /// Expressões que criam uma variante (`Token.Mais`, `Token.Numero(3)`),
+    /// pelo id: (nome do enum, posição da variante).
+    pub variants: HashMap<usize, (String, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -76,6 +80,9 @@ struct Checker<'a> {
     ctx: Vec<FnCtx>,
     /// nome da struct -> posição em prog.structs
     structs: HashMap<String, usize>,
+    /// nome do enum -> posição em prog.enums
+    enums: HashMap<String, usize>,
+    variants: HashMap<usize, (String, usize)>,
 }
 
 fn is_generic(f: &FnDef) -> bool {
@@ -89,37 +96,65 @@ const TYPE_NAMES: [&str; 5] = ["int", "float", "bool", "str", "list"];
 
 pub fn check(prog: &Program) -> Result<Checked, CompileError> {
     let mut structs = HashMap::new();
+    let mut enums = HashMap::new();
+    // nomes de tipos já definidos, para achar repetidos
+    let mut type_names = HashSet::new();
     for (i, s) in prog.structs.iter().enumerate() {
-        let err = |msg: String| Err(CompileError::new(s.line, s.col, msg));
-        if TYPE_NAMES.contains(&s.name.as_str()) || BUILTINS.contains(&s.name.as_str()) {
-            return err(format!("'{}' já é um nome da linguagem", s.name));
-        }
-        if structs.insert(s.name.clone(), i).is_some() {
-            return err(format!("a struct '{}' foi definida duas vezes", s.name));
-        }
-        let mut seen = Vec::new();
-        for (f, _) in &s.fields {
-            if seen.contains(&f) {
-                return err(format!("o campo '{}' aparece repetido em '{}'", f, s.name));
-            }
-            seen.push(f);
+        new_type(&mut type_names, &s.name, s.line, s.col)?;
+        structs.insert(s.name.clone(), i);
+        no_repeats(
+            s.fields.iter().map(|f| &f.0),
+            "campo",
+            &s.name,
+            s.line,
+            s.col,
+        )?;
+    }
+    for (i, en) in prog.enums.iter().enumerate() {
+        new_type(&mut type_names, &en.name, en.line, en.col)?;
+        enums.insert(en.name.clone(), i);
+        no_repeats(
+            en.variants.iter().map(|v| &v.0),
+            "variante",
+            &en.name,
+            en.line,
+            en.col,
+        )?;
+        for (v, fields) in &en.variants {
+            let owner = format!("{}.{}", en.name, v);
+            no_repeats(
+                fields.iter().map(|f| &f.0),
+                "campo",
+                &owner,
+                en.line,
+                en.col,
+            )?;
         }
     }
+    let types = Types {
+        structs: &structs,
+        enums: &enums,
+    };
     // Todo tipo escrito precisa existir: campos, parâmetros e retornos.
     for s in &prog.structs {
         for (_, t) in &s.fields {
-            known_type(t, &structs, s.line, s.col)?;
+            types.known(t, s.line, s.col)?;
+        }
+    }
+    for en in &prog.enums {
+        for (_, t) in en.variants.iter().flat_map(|v| &v.1) {
+            types.known(t, en.line, en.col)?;
         }
     }
     for f in &prog.fns {
         for t in f.params.iter().filter_map(|p| p.1.as_ref()).chain(&f.ret) {
-            known_type(t, &structs, f.line, f.col)?;
+            types.known(t, f.line, f.col)?;
         }
-        if structs.contains_key(&f.name) {
+        if type_names.contains(&f.name) {
             return Err(CompileError::new(
                 f.line,
                 f.col,
-                format!("já existe uma struct chamada '{}'", f.name),
+                format!("já existe um tipo chamado '{}'", f.name),
             ));
         }
     }
@@ -164,6 +199,8 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
         call_targets: HashMap::new(),
         ctx: Vec::new(),
         structs,
+        enums,
+        variants: HashMap::new(),
     };
     // Funções com todos os tipos escritos são verificadas mesmo que ninguém
     // as chame. As genéricas só viram cópias quando são chamadas.
@@ -214,24 +251,72 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
         fns,
         call_targets: c.call_targets,
         structs: prog.structs.clone(),
+        enums: prog.enums.clone(),
+        variants: c.variants,
     })
 }
 
-/// Confere se o tipo escrito existe (as structs são as do programa).
-fn known_type(
-    t: &Type,
-    structs: &HashMap<String, usize>,
+/// Registra o nome de um tipo novo (struct ou enum), com erro se ele já
+/// existe ou é um nome da linguagem.
+fn new_type(
+    names: &mut HashSet<String>,
+    name: &str,
     line: usize,
     col: usize,
 ) -> Result<(), CompileError> {
-    match t {
-        Type::List(e) => known_type(e, structs, line, col),
-        Type::Struct(name) if !structs.contains_key(name) => Err(CompileError::new(
-            line,
-            col,
-            format!("tipo desconhecido '{}'", name),
-        )),
-        _ => Ok(()),
+    let err = |msg: String| Err(CompileError::new(line, col, msg));
+    if TYPE_NAMES.contains(&name) || BUILTINS.contains(&name) {
+        return err(format!("'{}' já é um nome da linguagem", name));
+    }
+    if !names.insert(name.to_string()) {
+        return err(format!("o tipo '{}' foi definido duas vezes", name));
+    }
+    Ok(())
+}
+
+/// Erro se algum nome aparece duas vezes (campos de uma struct, variantes...).
+fn no_repeats<'n>(
+    names: impl Iterator<Item = &'n String>,
+    what: &str,
+    owner: &str,
+    line: usize,
+    col: usize,
+) -> Result<(), CompileError> {
+    let mut seen = HashSet::new();
+    for n in names {
+        if !seen.insert(n) {
+            return Err(CompileError::new(
+                line,
+                col,
+                format!("o {} '{}' aparece repetido em '{}'", what, n, owner),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Os tipos com nome do programa: structs e enums.
+struct Types<'t> {
+    structs: &'t HashMap<String, usize>,
+    enums: &'t HashMap<String, usize>,
+}
+
+impl Types<'_> {
+    /// Confere se o tipo escrito existe.
+    fn known(&self, t: &Type, line: usize, col: usize) -> Result<(), CompileError> {
+        match t {
+            Type::List(e) => self.known(e, line, col),
+            Type::Named(name)
+                if !self.structs.contains_key(name) && !self.enums.contains_key(name) =>
+            {
+                Err(CompileError::new(
+                    line,
+                    col,
+                    format!("tipo desconhecido '{}'", name),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -350,7 +435,11 @@ impl<'a> Checker<'a> {
         match &s.kind {
             StmtKind::Assign { name, ty, value } => {
                 if let Some(t) = ty {
-                    known_type(t, &self.structs, s.line, s.col)?;
+                    let types = Types {
+                        structs: &self.structs,
+                        enums: &self.enums,
+                    };
+                    types.known(t, s.line, s.col)?;
                 }
                 let existing = self.ctx().vars.get(name).cloned();
                 // [] sozinho não diz o tipo: vem do declarado ou da variável
@@ -417,6 +506,7 @@ impl<'a> Checker<'a> {
                 let what = format!("o campo '{}' é {}", field, t);
                 self.assign_value(&t, &what, *op, value)?;
             }
+            StmtKind::Match { value, cases } => self.match_stmt(value, cases)?,
             StmtKind::If {
                 branches,
                 else_body,
@@ -565,6 +655,13 @@ impl<'a> Checker<'a> {
                 Type::Str
             }
             ExprKind::List(items) => self.list(e, items, hint)?,
+            // Token.Mais e Token.Numero(3): o nome antes do ponto é um enum
+            ExprKind::Field(obj, v) if self.enum_name(obj).is_some() => {
+                self.variant(e, obj, v, None)?
+            }
+            ExprKind::Method(obj, v, args) if self.enum_name(obj).is_some() => {
+                self.variant(e, obj, v, Some(args))?
+            }
             ExprKind::Method(obj, name, args) => self.method(e, obj, name, args)?,
             ExprKind::Field(obj, field) => self.field_type(obj, field, e.line, e.col)?,
         })
@@ -718,9 +815,15 @@ impl<'a> Checker<'a> {
     ) -> Result<Type, CompileError> {
         let t = self.expr(obj)?;
         let err = |msg: String| Err(CompileError::new(line, col, msg));
-        let Type::Struct(name) = &t else {
+        let Type::Named(name) = &t else {
             return err(format!("o tipo {} não tem campos", t));
         };
+        if self.enums.contains_key(name) {
+            return err(format!(
+                "os campos de um enum ({}) só são lidos com match",
+                name
+            ));
+        }
         let def = &self.prog.structs[self.structs[name]];
         match def.fields.iter().find(|(f, _)| f == field) {
             Some((_, ft)) => Ok(ft.clone()),
@@ -828,6 +931,197 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Se `obj` é o nome de um enum (e não uma variável), o nome.
+    fn enum_name<'e>(&self, obj: &'e Expr) -> Option<&'e str> {
+        match &obj.kind {
+            ExprKind::Var(n)
+                if self.enums.contains_key(n) && !self.ctx.last().unwrap().vars.contains_key(n) =>
+            {
+                Some(n)
+            }
+            _ => None,
+        }
+    }
+
+    /// Token.Mais (args = None) ou Token.Numero(3).
+    fn variant(
+        &mut self,
+        e: &Expr,
+        obj: &Expr,
+        v: &str,
+        args: Option<&[Expr]>,
+    ) -> Result<Type, CompileError> {
+        let err = |msg: String| Err(CompileError::new(e.line, e.col, msg));
+        let name = self.enum_name(obj).unwrap().to_string();
+        let prog = self.prog;
+        let def = &prog.enums[self.enums[&name]];
+        let Some(k) = def.variants.iter().position(|x| x.0 == v) else {
+            return err(format!("'{}' não tem a variante '{}'", name, v));
+        };
+        let fields = &def.variants[k].1;
+        let args = args.unwrap_or_default();
+        if args.len() != fields.len() {
+            let names: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
+            return err(if fields.is_empty() {
+                format!(
+                    "{}.{} não guarda valores; escreva só {}.{}",
+                    name, v, name, v
+                )
+            } else {
+                format!(
+                    "{}.{} guarda {} valor(es) ({}), mas recebeu {}",
+                    name,
+                    v,
+                    fields.len(),
+                    names.join(", "),
+                    args.len()
+                )
+            });
+        }
+        for (a, (field, ft)) in args.iter().zip(fields) {
+            let t = self.expr_with(a, Some(ft))?;
+            if t != *ft {
+                return Err(CompileError::new(
+                    a.line,
+                    a.col,
+                    format!(
+                        "o campo '{}' de {}.{} é {}, mas este valor é {}",
+                        field, name, v, ft, t
+                    ),
+                ));
+            }
+        }
+        self.variants.insert(e.id, (name.clone(), k));
+        Ok(Type::Named(name))
+    }
+
+    /// Cria a variável `name` com o tipo `t`, ou confere o tipo se ela já existe.
+    fn declare(
+        &mut self,
+        name: &str,
+        t: &Type,
+        line: usize,
+        col: usize,
+    ) -> Result<(), CompileError> {
+        let ctx = self.ctx();
+        match ctx.vars.get(name) {
+            Some(old) if old != t => Err(CompileError::new(
+                line,
+                col,
+                format!("'{}' tem o tipo {}, mas aqui seria {}", name, old, t),
+            )),
+            Some(_) => Ok(()),
+            None => {
+                ctx.vars.insert(name.to_string(), t.clone());
+                ctx.order.push((name.to_string(), t.clone()));
+                Ok(())
+            }
+        }
+    }
+
+    fn match_stmt(&mut self, value: &Expr, cases: &[Case]) -> Result<(), CompileError> {
+        let t = self.expr(value)?;
+        let prog = self.prog;
+        let enum_def = match &t {
+            Type::Named(n) if self.enums.contains_key(n) => Some(&prog.enums[self.enums[n]]),
+            Type::I64 | Type::Str | Type::Bool => None,
+            _ => {
+                return Err(CompileError::new(
+                    value.line,
+                    value.col,
+                    format!("match funciona com int, str, bool e enums; não com {}", t),
+                ));
+            }
+        };
+        let mut any = false;
+        // casos já vistos, escritos como texto ("3", "\"a\"", "Token.Mais")
+        let mut seen = HashSet::new();
+        for case in cases {
+            let err = |msg: String| Err(CompileError::new(case.line, case.col, msg));
+            if any {
+                return err("este case nunca roda: o 'case _' de cima já pega tudo".into());
+            }
+            for pat in &case.pats {
+                let (pt, key) = match pat {
+                    Pattern::Any => {
+                        any = true;
+                        continue;
+                    }
+                    Pattern::Int(v) => (Type::I64, v.to_string()),
+                    Pattern::Str(s) => (Type::Str, format!("{:?}", s)),
+                    Pattern::Bool(b) => (Type::Bool, b.to_string()),
+                    Pattern::Variant {
+                        enum_name,
+                        variant,
+                        binds,
+                    } => {
+                        let Some(def) = enum_def.filter(|d| d.name == *enum_name) else {
+                            return err(format!(
+                                "o padrão {}.{} não combina com um valor do tipo {}",
+                                enum_name, variant, t
+                            ));
+                        };
+                        let Some((_, fields)) = def.variants.iter().find(|v| v.0 == *variant)
+                        else {
+                            return err(format!(
+                                "'{}' não tem a variante '{}'",
+                                enum_name, variant
+                            ));
+                        };
+                        // sem nomes, ignora os campos: case Token.Numero:
+                        if !binds.is_empty() && binds.len() != fields.len() {
+                            return err(format!(
+                                "{}.{} guarda {} valor(es), mas o padrão dá {} nome(s)",
+                                enum_name,
+                                variant,
+                                fields.len(),
+                                binds.len()
+                            ));
+                        }
+                        for (b, (_, ft)) in binds.iter().zip(fields) {
+                            if b != "_" {
+                                self.declare(b, ft, case.line, case.col)?;
+                            }
+                        }
+                        (t.clone(), format!("{}.{}", enum_name, variant))
+                    }
+                };
+                if pt != t {
+                    return err(format!(
+                        "este padrão é {}, mas o valor do match é {}",
+                        pt, t
+                    ));
+                }
+                if !seen.insert(key.clone()) {
+                    return err(format!("o caso {} aparece duas vezes", key));
+                }
+            }
+            self.block(&case.body)?;
+        }
+        // Enum sem `case _`: todas as variantes precisam aparecer.
+        if let Some(def) = enum_def
+            && !any
+        {
+            let missing: Vec<String> = def
+                .variants
+                .iter()
+                .map(|v| format!("{}.{}", def.name, v.0))
+                .filter(|k| !seen.contains(k))
+                .collect();
+            if !missing.is_empty() {
+                return Err(CompileError::new(
+                    value.line,
+                    value.col,
+                    format!(
+                        "o match não cobre {} (escreva esses casos ou um 'case _')",
+                        missing.join(", ")
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Ponto(1, 2): um argumento por campo, na ordem dos campos.
     fn construct(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Result<Type, CompileError> {
         let prog = self.prog;
@@ -859,7 +1153,7 @@ impl<'a> Checker<'a> {
                 ));
             }
         }
-        Ok(Type::Struct(name.to_string()))
+        Ok(Type::Named(name.to_string()))
     }
 }
 
@@ -944,6 +1238,12 @@ fn renumber_stmt(s: &mut Stmt, next: &mut usize) {
         StmtKind::FieldAssign { target, value, .. } => {
             renumber_expr(target, next);
             renumber_expr(value, next);
+        }
+        StmtKind::Match { value, cases } => {
+            renumber_expr(value, next);
+            for c in cases {
+                renumber_block(&mut c.body, next);
+            }
         }
         StmtKind::If {
             branches,

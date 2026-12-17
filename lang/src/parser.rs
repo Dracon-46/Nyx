@@ -95,12 +95,15 @@ impl Parser {
 
     fn program(&mut self) -> PResult<Program> {
         let mut structs = Vec::new();
+        let mut enums = Vec::new();
         let mut fns = Vec::new();
         let mut main = Vec::new();
         self.skip_separators();
         while !self.check(&Tok::Eof) {
             if self.check(&Tok::Struct) {
                 structs.push(self.struct_def()?);
+            } else if self.check(&Tok::Enum) {
+                enums.push(self.enum_def()?);
             } else if self.check(&Tok::Func) {
                 fns.push(self.fn_def()?);
             } else if self.check(&Tok::Indent) {
@@ -112,6 +115,7 @@ impl Parser {
         }
         Ok(Program {
             structs,
+            enums,
             fns,
             main,
             expr_count: self.next_id,
@@ -155,39 +159,177 @@ impl Parser {
         })
     }
 
+    /// Abre a lista de itens de uma struct, enum ou match: ':' e um item por
+    /// linha indentada, ou '{' com itens separados por ';' ou linha.
+    /// Devolve o token que fecha a lista.
+    fn open_items(&mut self, what: &str) -> PResult<Tok> {
+        if self.eat(&Tok::Colon) {
+            self.expect(&Tok::Newline, "uma quebra de linha depois de ':'")?;
+            self.expect(&Tok::Indent, what)?;
+            Ok(Tok::Dedent)
+        } else if self.eat(&Tok::LBrace) {
+            Ok(Tok::RBrace)
+        } else {
+            Err(self.err_here(format!(
+                "esperava ':' ou '{{', encontrei {}",
+                describe(self.peek())
+            )))
+        }
+    }
+
+    /// Antes de cada item: pula linhas vazias e diz se a lista acabou.
+    fn more_items(&mut self, close: &Tok) -> PResult<bool> {
+        self.skip_separators();
+        if self.check(&Tok::Eof) && *close != Tok::Eof {
+            return Err(self.err_here("o bloco não foi fechado"));
+        }
+        if self.check(close) {
+            self.advance();
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// `x: int`, usado nos campos de structs e de variantes.
+    fn field(&mut self) -> PResult<(String, Type)> {
+        let field = self.ident("o nome de um campo (ex.: x: int)")?;
+        self.expect(&Tok::Colon, "':' e o tipo do campo (ex.: x: int)")?;
+        Ok((field, self.type_name()?))
+    }
+
     /// struct Nome: e um campo por linha (`x: int`). Também aceita chaves:
     /// struct Ponto { x: int; y: int }
     fn struct_def(&mut self) -> PResult<StructDef> {
         let start = self.advance(); // struct
         let name = self.ident("o nome da struct")?;
-        let close = if self.eat(&Tok::Colon) {
-            self.expect(&Tok::Newline, "uma quebra de linha depois de ':'")?;
-            self.expect(&Tok::Indent, "os campos da struct, indentados")?;
-            Tok::Dedent
-        } else if self.eat(&Tok::LBrace) {
-            Tok::RBrace
-        } else {
-            return Err(self.err_here("esperava ':' ou '{' depois do nome da struct"));
-        };
+        let close = self.open_items("os campos da struct, indentados")?;
         let mut fields = Vec::new();
-        self.skip_separators();
-        while !self.check(&close) {
-            if self.check(&Tok::Eof) {
-                return Err(self.err_here("a struct não foi fechada"));
-            }
-            let field = self.ident("o nome de um campo (ex.: x: int)")?;
-            self.expect(&Tok::Colon, "':' e o tipo do campo (ex.: x: int)")?;
-            let ty = self.type_name()?;
-            fields.push((field, ty));
+        while self.more_items(&close)? {
+            fields.push(self.field()?);
             self.end_of_stmt()?;
-            self.skip_separators();
         }
-        self.advance(); // fim do bloco ou }
         Ok(StructDef {
             name,
             fields,
             line: start.line,
             col: start.col,
+        })
+    }
+
+    /// enum Nome: e uma variante por linha: `Mais`, ou `Numero(valor: int)`.
+    fn enum_def(&mut self) -> PResult<EnumDef> {
+        let start = self.advance(); // enum
+        let name = self.ident("o nome do enum")?;
+        let close = self.open_items("as variantes do enum, indentadas")?;
+        let mut variants = Vec::new();
+        while self.more_items(&close)? {
+            let v = self.ident("o nome de uma variante")?;
+            let mut fields = Vec::new();
+            if self.eat(&Tok::LParen) {
+                while !self.check(&Tok::RParen) {
+                    fields.push(self.field()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&Tok::RParen, "')'")?;
+            }
+            variants.push((v, fields));
+            self.end_of_stmt()?;
+        }
+        Ok(EnumDef {
+            name,
+            variants,
+            line: start.line,
+            col: start.col,
+        })
+    }
+
+    /// match valor: e os casos, cada um com `case padrões:` e um bloco.
+    fn match_stmt(&mut self) -> PResult<StmtKind> {
+        self.advance(); // match
+        let value = self.expr()?;
+        let close = self.open_items("os 'case' do match, indentados")?;
+        let mut cases = Vec::new();
+        while self.more_items(&close)? {
+            let (line, col) = self.here();
+            self.expect(&Tok::Case, "'case'")?;
+            let mut pats = vec![self.pattern()?];
+            while self.eat(&Tok::Pipe) {
+                pats.push(self.pattern()?);
+            }
+            let has_binds = pats
+                .iter()
+                .any(|p| matches!(p, Pattern::Variant { binds, .. } if !binds.is_empty()));
+            if pats.len() > 1 && has_binds {
+                return Err(CompileError::new(
+                    line,
+                    col,
+                    "um case com '|' não pode dar nome aos campos; escreva um case para cada variante",
+                ));
+            }
+            let body = self.block()?;
+            cases.push(Case {
+                pats,
+                body,
+                line,
+                col,
+            });
+        }
+        if cases.is_empty() {
+            return Err(self.err_here("o match precisa de pelo menos um 'case'"));
+        }
+        Ok(StmtKind::Match { value, cases })
+    }
+
+    /// Um padrão: `_`, 3, -1, "a", true, Token.Mais, Token.Numero(v).
+    fn pattern(&mut self) -> PResult<Pattern> {
+        let t = self.advance();
+        Ok(match t.tok {
+            Tok::Int(v) => Pattern::Int(v),
+            Tok::Minus => match self.advance().tok {
+                Tok::Int(v) => Pattern::Int(-v),
+                _ => {
+                    return Err(CompileError::new(
+                        t.line,
+                        t.col,
+                        "esperava um número depois de '-'",
+                    ));
+                }
+            },
+            Tok::Str(s) => Pattern::Str(s),
+            Tok::True => Pattern::Bool(true),
+            Tok::False => Pattern::Bool(false),
+            Tok::Ident(name) if name == "_" => Pattern::Any,
+            Tok::Ident(enum_name) => {
+                self.expect(&Tok::Dot, "'.' e a variante (ex.: Token.Mais)")?;
+                let variant = self.ident("o nome da variante")?;
+                let mut binds = Vec::new();
+                if self.eat(&Tok::LParen) {
+                    while !self.check(&Tok::RParen) {
+                        binds.push(self.ident("um nome para o campo (ou _)")?);
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(&Tok::RParen, "')'")?;
+                }
+                Pattern::Variant {
+                    enum_name,
+                    variant,
+                    binds,
+                }
+            }
+            other => {
+                return Err(CompileError::new(
+                    t.line,
+                    t.col,
+                    format!(
+                        "esperava um padrão (um número, texto, true/false, _ ou Enum.Variante), encontrei {}",
+                        describe(&other)
+                    ),
+                ));
+            }
         })
     }
 
@@ -221,7 +363,7 @@ impl Parser {
                 Ok(Type::list_of(elem))
             }
             // outro nome: uma struct; o verificador confere se ela existe
-            _ => Ok(Type::Struct(name)),
+            _ => Ok(Type::Named(name)),
         }
     }
 
@@ -247,9 +389,9 @@ impl Parser {
                 if self.check(&Tok::Eof) {
                     return Err(self.err_here("esperava '}'"));
                 }
-                if matches!(self.peek(), Tok::Func | Tok::Struct) {
+                if matches!(self.peek(), Tok::Func | Tok::Struct | Tok::Enum) {
                     return Err(self.err_here(
-                        "funções e structs só podem ser definidas no nível de fora, não dentro de blocos",
+                        "funções, structs e enums só podem ser definidos no nível de fora, não dentro de blocos",
                     ));
                 }
                 body.push(self.stmt()?);
@@ -285,10 +427,14 @@ impl Parser {
     fn stmt(&mut self) -> PResult<Stmt> {
         let (line, col) = self.here();
         let kind = match self.peek().clone() {
-            Tok::Func | Tok::Struct => {
+            Tok::Func | Tok::Struct | Tok::Enum => {
                 return Err(self.err_here(
-                    "funções e structs só podem ser definidas no nível de fora, não dentro de blocos",
+                    "funções, structs e enums só podem ser definidos no nível de fora, não dentro de blocos",
                 ));
+            }
+            Tok::Match => {
+                let kind = self.match_stmt()?;
+                return Ok(Stmt { kind, line, col });
             }
             Tok::Return => {
                 self.advance();
@@ -755,6 +901,9 @@ fn symbol_text(t: &Tok) -> &'static str {
     match t {
         Tok::Func => "func",
         Tok::Struct => "struct",
+        Tok::Enum => "enum",
+        Tok::Match => "match",
+        Tok::Case => "case",
         Tok::Return => "return",
         Tok::If => "if",
         Tok::Elif => "elif",

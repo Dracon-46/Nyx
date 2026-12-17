@@ -19,6 +19,9 @@ pub enum Tok {
     // palavras-chave
     Func,
     Struct,
+    Enum,
+    Match,
+    Case,
     Return,
     If,
     Elif,
@@ -356,6 +359,9 @@ impl<'a> Lexer<'a> {
         let tok = match s.as_str() {
             "func" => Tok::Func,
             "struct" => Tok::Struct,
+            "enum" => Tok::Enum,
+            "match" => Tok::Match,
+            "case" => Tok::Case,
             "return" => Tok::Return,
             "if" => Tok::If,
             "elif" => Tok::Elif,
