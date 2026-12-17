@@ -205,6 +205,7 @@ declare noalias nonnull align 8 dereferenceable(24) ptr @nyx_dict_keys(ptr)
 declare noalias nonnull align 8 dereferenceable(24) ptr @nyx_dict_values(ptr)
 declare zeroext i1 @nyx_str_contains(ptr, i64, ptr, i64)
 declare ptr @nyx_aloca(i64)
+declare nonnull ptr @nyx_str_junta(ptr, i64, ptr, i64)
 declare i32 @memcmp(ptr, ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare i64 @llvm.smax.i64(i64, i64)
@@ -220,7 +221,8 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 /// São `internal`: o LLVM cola o corpo delas onde forem usadas e apaga as que
 /// não forem usadas.
 const HELPERS: &str = r#"
-; a + b com textos: memória nova com os bytes de a seguidos dos de b.
+; a + b com textos: os bytes de a seguidos dos de b (veja nyx_str_junta no
+; runtime, que aproveita o espaço de a quando dá).
 define internal %nyx.str @nyx_str_concat(%nyx.str %a, %nyx.str %b) {
 entry:
   %pa = extractvalue %nyx.str %a, 0
@@ -228,10 +230,7 @@ entry:
   %pb = extractvalue %nyx.str %b, 0
   %nb = extractvalue %nyx.str %b, 1
   %n = add i64 %na, %nb
-  %p = call ptr @nyx_aloca(i64 %n)
-  call void @llvm.memcpy.p0.p0.i64(ptr %p, ptr %pa, i64 %na, i1 false)
-  %meio = getelementptr i8, ptr %p, i64 %na
-  call void @llvm.memcpy.p0.p0.i64(ptr %meio, ptr %pb, i64 %nb, i1 false)
+  %p = call ptr @nyx_str_junta(ptr %pa, i64 %na, ptr %pb, i64 %nb)
   %r0 = insertvalue %nyx.str undef, ptr %p, 0
   %r = insertvalue %nyx.str %r0, i64 %n, 1
   ret %nyx.str %r

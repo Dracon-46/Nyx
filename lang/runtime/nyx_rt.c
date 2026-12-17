@@ -193,6 +193,39 @@ static void *aloca(size_t n) {
 /* Memória para o código gerado (textos novos, structs, variantes). */
 void *nyx_aloca(int64_t n) { return aloca(bytes(n, 1)); }
 
+/* a + b com textos. Devolve onde ficam os na + nb bytes.
+ *
+ * Um texto é só (endereço, tamanho) e nunca muda depois de criado. Então,
+ * se `a` é exatamente o último texto que esta função montou (mesmo endereço,
+ * mesmo tamanho) e o espaço dele ainda tem folga, os bytes de b podem ir logo
+ * depois, no mesmo lugar: quem tinha `a` continua vendo os mesmos na bytes,
+ * que não mudaram. É o que faz `s += x` num laço custar só os bytes de x, e
+ * não uma cópia de s inteiro a cada volta. Quando o espaço acaba, o novo tem
+ * o dobro do tamanho. */
+static char *junta_base;
+static int64_t junta_usado, junta_cap;
+
+char *nyx_str_junta(const char *pa, int64_t na, const char *pb, int64_t nb) {
+    if (na > INT64_MAX - nb) memoria_esgotada();
+    int64_t n = na + nb;
+    int continua = junta_base != NULL && pa == junta_base && na == junta_usado;
+    if (continua && n <= junta_cap) {
+        memmove(junta_base + na, pb, (size_t)nb);
+        junta_usado = n;
+        return junta_base;
+    }
+    /* texto que vai crescendo: deixa folga; junção avulsa: tamanho exato */
+    int64_t cap = n;
+    if (continua) cap = n > INT64_MAX / 2 ? n : (n < 8 ? 16 : n * 2);
+    char *p = aloca(bytes(cap, 1));
+    memcpy(p, pa, (size_t)na);
+    memcpy(p + na, pb, (size_t)nb);
+    junta_base = p;
+    junta_usado = n;
+    junta_cap = cap;
+    return p;
+}
+
 /* ---------- listas ---------- */
 
 /* Lista nova com n itens (o código gerado preenche os itens depois). */
