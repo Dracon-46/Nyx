@@ -5,28 +5,7 @@
 # uso: tokens <arquivo.nyx>
 
 import lexer
-
-# Texto numa linha só: \n, \t, \r, \\, \" e \0 escritos com barra.
-func escapa(s: str) -> str:
-    r = ""
-    for c in s:
-        match c:
-            case "\n":
-                r += "\\n"
-            case "\t":
-                r += "\\t"
-            case "\\":
-                r += "\\\\"
-            case "\"":
-                r += "\\\""
-            case "\0":
-                r += "\\0"
-            case _:
-                if byte(c, 0) == 13:
-                    r += "\\r"
-                else:
-                    r += c
-    return r
+import mostra
 
 a = args()
 if len(a) != 1:

@@ -1,0 +1,169 @@
+# Árvore do programa (AST): a estrutura que o parser monta a partir dos tokens.
+#
+# É a tradução de lang/src/ast.rs. Diferenças, porque a Nyx ainda não tem um
+# tipo "talvez" (o Option do Rust):
+# - o que pode faltar usa um valor que quer dizer "nada": Tipo.Nenhum (sem
+#   tipo escrito) e FormaExpr.Nada (sem expressão, como em `return` sozinho
+#   ou no `texto[:3]`, que não tem início);
+# - operadores são guardados como texto: "+", "//", "not in", "and".
+#
+# Cada expressão tem um campo `tipo`, que começa como Tipo.Nenhum. O
+# verificador preenche esse campo quando descobre o tipo da expressão.
+
+# O tipo de um valor: int, float, bool, str, list[T], dict[K, V] ou o nome de
+# uma struct ou enum do programa.
+enum Tipo:
+    Nenhum
+    Int
+    Float
+    Bool
+    Str
+    Unit
+    Lista(elem: Tipo)
+    Nomeado(nome: str)
+    Dict(chave: Tipo, valor: Tipo)
+
+struct Expr:
+    forma: FormaExpr
+    tipo: Tipo
+    linha: int
+    coluna: int
+
+enum FormaExpr:
+    Nada
+    Int(valor: int)
+    Float(valor: float)
+    Bool(valor: bool)
+    Texto(valor: str)
+    Var(nome: str)
+    # -x, not x, ~x
+    Unario(op: str, valor: Expr)
+    Binario(op: str, esq: Expr, dir: Expr)
+    # nome(argumentos)
+    Chamada(nome: str, args: list[Expr])
+    # valor[i]
+    Indice(valor: Expr, indice: Expr)
+    # valor[inicio:fim]; os lados que faltam são FormaExpr.Nada
+    Pedaco(valor: Expr, inicio: Expr, fim: Expr)
+    # [a, b, c]
+    Lista(itens: list[Expr])
+    # valor.metodo(argumentos)
+    Metodo(valor: Expr, nome: str, args: list[Expr])
+    # valor.campo
+    Campo(valor: Expr, nome: str)
+    # {chave: valor, ...}: as chaves numa lista e os valores em outra
+    Dict(chaves: list[Expr], valores: list[Expr])
+
+struct Cmd:
+    forma: FormaCmd
+    linha: int
+    coluna: int
+
+enum FormaCmd:
+    # nome = valor, ou nome: tipo = valor
+    Atribui(nome: str, tipo: Tipo, valor: Expr)
+    # uma expressão sozinha, como print(x)
+    Expressao(valor: Expr)
+    # lista[i] = valor, ou lista[i] += valor (op é "+"; sem conta, op é "")
+    AtribuiIndice(alvo: Expr, indice: Expr, op: str, valor: Expr)
+    # ponto.x = valor, ou ponto.x += valor
+    AtribuiCampo(alvo: Expr, campo: str, op: str, valor: Expr)
+    Match(valor: Expr, casos: list[Caso])
+    # if, elif...: uma condição e um corpo para cada um. O else é o `senao`,
+    # que só existe se `tem_senao` for true.
+    If(conds: list[Expr], corpos: list[list[Cmd]], senao: list[Cmd], tem_senao: bool)
+    While(cond: Expr, corpo: list[Cmd])
+    For(var: str, iter: Expr, corpo: list[Cmd])
+    Pass
+    # return sozinho: valor é FormaExpr.Nada
+    Return(valor: Expr)
+    Break
+    Continue
+
+# case A | B: corpo
+struct Caso:
+    padroes: list[Padrao]
+    corpo: list[Cmd]
+    linha: int
+    coluna: int
+
+enum Padrao:
+    # _: qualquer valor
+    Qualquer
+    Int(valor: int)
+    Texto(valor: str)
+    Bool(valor: bool)
+    # Token.Numero(v): o enum, a variante e um nome para cada campo
+    Variante(enum_nome: str, variante: str, nomes: list[str])
+
+# Um nome com tipo: campo de struct, campo de variante ou parâmetro.
+# Parâmetro sem tipo escrito tem Tipo.Nenhum (a função é genérica).
+struct Campo:
+    nome: str
+    tipo: Tipo
+
+struct Func:
+    nome: str
+    params: list[Campo]
+    # Tipo.Nenhum: sem `->`, o tipo de retorno é deduzido
+    ret: Tipo
+    corpo: list[Cmd]
+    linha: int
+    coluna: int
+
+struct DefStruct:
+    nome: str
+    campos: list[Campo]
+    linha: int
+    coluna: int
+
+struct Variante:
+    nome: str
+    campos: list[Campo]
+
+struct DefEnum:
+    nome: str
+    variantes: list[Variante]
+    linha: int
+    coluna: int
+
+struct Import:
+    nome: str
+    linha: int
+    coluna: int
+
+struct Programa:
+    structs: list[DefStruct]
+    enums: list[DefEnum]
+    funcs: list[Func]
+    principal: list[Cmd]
+    imports: list[Import]
+
+# Expressão nova, ainda sem tipo.
+func nova_expr(forma: FormaExpr, linha: int, coluna: int) -> Expr:
+    return Expr(forma, Tipo.Nenhum, linha, coluna)
+
+func expr_nada() -> Expr:
+    return Expr(FormaExpr.Nada, Tipo.Nenhum, 0, 0)
+
+# O tipo escrito como na linguagem: list[int], dict[str, int], Ponto.
+func tipo_texto(t: Tipo) -> str:
+    match t:
+        case Tipo.Nenhum:
+            return "_"
+        case Tipo.Int:
+            return "int"
+        case Tipo.Float:
+            return "float"
+        case Tipo.Bool:
+            return "bool"
+        case Tipo.Str:
+            return "str"
+        case Tipo.Unit:
+            return "()"
+        case Tipo.Lista(e):
+            return "list[" + tipo_texto(e) + "]"
+        case Tipo.Nomeado(nome):
+            return nome
+        case Tipo.Dict(k, v):
+            return "dict[" + tipo_texto(k) + ", " + tipo_texto(v) + "]"

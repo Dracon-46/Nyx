@@ -966,7 +966,7 @@ impl Parser {
 fn describe(t: &Tok) -> String {
     match t {
         Tok::Int(v) => format!("o número {}", v),
-        Tok::Float(v) => format!("o número {}", v),
+        Tok::Float(v) => format!("o número {}", crate::float_repr(*v)),
         Tok::Str(_) => "um texto".into(),
         Tok::Ident(s) => format!("'{}'", s),
         Tok::Newline => "o fim da linha".into(),

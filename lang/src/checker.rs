@@ -356,6 +356,24 @@ impl Types<'_> {
     }
 }
 
+/// O corpo tem algum `return valor`? Sem nenhum, a função não devolve nada,
+/// e isso já se sabe antes de verificar o corpo (serve para as recursivas).
+fn returns_value(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match &s.kind {
+        StmtKind::Return(v) => v.is_some(),
+        StmtKind::If {
+            branches,
+            else_body,
+        } => {
+            branches.iter().any(|(_, b)| returns_value(b))
+                || else_body.as_deref().is_some_and(returns_value)
+        }
+        StmtKind::While { body, .. } | StmtKind::For { body, .. } => returns_value(body),
+        StmtKind::Match { cases, .. } => cases.iter().any(|c| returns_value(&c.body)),
+        _ => false,
+    })
+}
+
 /// Tipo de um parâmetro de função concreta (sempre existe nelas).
 fn concrete(t: &Option<Type>) -> Type {
     t.clone()
@@ -405,6 +423,8 @@ impl<'a> Checker<'a> {
             State::InProgress => {
                 return match &f.ret {
                     Some(t) => Ok(t.clone()),
+                    // Sem `->` e sem `return valor` no corpo: não devolve nada.
+                    None if !returns_value(&f.body) => Ok(Type::Unit),
                     None => Err(CompileError::new(
                         f.line,
                         f.col,
