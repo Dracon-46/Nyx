@@ -190,8 +190,28 @@ static void *aloca(size_t n) {
     return p;
 }
 
+/* Memória que o programa nunca devolve (textos novos, structs, variantes):
+ * em vez de um malloc por pedaço, sai de blocos de 1 MB, cortados em
+ * pedaços de múltiplos de 16 bytes (o alinhamento do malloc). Cortar é só
+ * somar um número. Pedaços grandes vão direto para o malloc.
+ * Quando a Nyx tiver gerenciamento de memória, isto muda junto. */
+#define BLOCO_FIXO ((size_t)1 << 20)
+static char *fixa_p, *fixa_fim;
+
+static void *aloca_fixa(size_t n) {
+    if (n > BLOCO_FIXO / 4) return aloca(n);
+    n = n == 0 ? 16 : (n + 15) & ~(size_t)15;
+    if ((size_t)(fixa_fim - fixa_p) < n) {
+        fixa_p = aloca(BLOCO_FIXO);
+        fixa_fim = fixa_p + BLOCO_FIXO;
+    }
+    void *r = fixa_p;
+    fixa_p += n;
+    return r;
+}
+
 /* Memória para o código gerado (textos novos, structs, variantes). */
-void *nyx_aloca(int64_t n) { return aloca(bytes(n, 1)); }
+void *nyx_aloca(int64_t n) { return aloca_fixa(bytes(n, 1)); }
 
 /* a + b com textos. Devolve onde ficam os na + nb bytes.
  *
@@ -202,6 +222,32 @@ void *nyx_aloca(int64_t n) { return aloca(bytes(n, 1)); }
  * que não mudaram. É o que faz `s += x` num laço custar só os bytes de x, e
  * não uma cópia de s inteiro a cada volta. Quando o espaço acaba, o novo tem
  * o dobro do tamanho. */
+/* Copia n bytes (de lugares que não se sobrepõem). Até 16 bytes, com leituras
+ * de tamanho fixo (que o compilador faz em uma ou duas instruções), em vez de
+ * chamar memcpy, que custa mais que a cópia em pedaços tão pequenos. */
+static void copia_bytes(char *dst, const char *src, int64_t n) {
+    if (n > 16) {
+        memcpy(dst, src, (size_t)n);
+    } else if (n >= 8) {
+        uint64_t a, b;
+        memcpy(&a, src, 8);
+        memcpy(&b, src + n - 8, 8);
+        memcpy(dst, &a, 8);
+        memcpy(dst + n - 8, &b, 8);
+    } else if (n >= 4) {
+        uint32_t a, b;
+        memcpy(&a, src, 4);
+        memcpy(&b, src + n - 4, 4);
+        memcpy(dst, &a, 4);
+        memcpy(dst + n - 4, &b, 4);
+    } else if (n > 0) {
+        char a = src[0], b = src[n >> 1], c = src[n - 1];
+        dst[0] = a;
+        dst[n >> 1] = b;
+        dst[n - 1] = c;
+    }
+}
+
 static char *junta_base;
 static int64_t junta_usado, junta_cap;
 
@@ -210,16 +256,19 @@ char *nyx_str_junta(const char *pa, int64_t na, const char *pb, int64_t nb) {
     int64_t n = na + nb;
     int continua = junta_base != NULL && pa == junta_base && na == junta_usado;
     if (continua && n <= junta_cap) {
-        memmove(junta_base + na, pb, (size_t)nb);
+        copia_bytes(junta_base + na, pb, nb);
         junta_usado = n;
         return junta_base;
     }
-    /* texto que vai crescendo: deixa folga; junção avulsa: tamanho exato */
+    /* texto que vai crescendo: deixa folga; junção avulsa: tamanho exato,
+     * arredondado para os 16 bytes que aloca_fixa já separa de qualquer jeito
+     * (assim `a + b + c` com textos curtos usa um pedaço só) */
     int64_t cap = n;
     if (continua) cap = n > INT64_MAX / 2 ? n : (n < 8 ? 16 : n * 2);
-    char *p = aloca(bytes(cap, 1));
-    memcpy(p, pa, (size_t)na);
-    memcpy(p + na, pb, (size_t)nb);
+    else if (n <= 64) cap = (n + 15) & ~(int64_t)15;
+    char *p = aloca_fixa(bytes(cap, 1));
+    copia_bytes(p, pa, na);
+    copia_bytes(p + na, pb, nb);
     junta_base = p;
     junta_usado = n;
     junta_cap = cap;
@@ -293,7 +342,16 @@ typedef struct {
     int64_t cap;         /* quantas entradas cabem em `entradas` */
     char *entradas;
     uint64_t *lugares;
-    int64_t bits; /* a tabela tem 2^bits lugares (de 4 a 32) */
+    int64_t bits;  /* a tabela tem 2^bits lugares (de 4 a 32) */
+    int64_t forte; /* 1: usa SipHash (veja hash adaptativo, abaixo) */
+    int64_t longe; /* uma busca passou de LIMITE_SONDAS lugares */
+    /* A última busca: lugar e hash dela. `if k in d: d[k] += 1` procura a
+     * mesma chave duas ou três vezes seguidas; as outras vezes começam aqui.
+     * ult_ok: 0 nada guardado; 1 chave int ult_k (achada ou não); 2 chave
+     * de texto achada (a comparação usa a chave guardada no dicionário). */
+    int64_t ult_ok;
+    int64_t ult_k;
+    uint64_t ult_j, ult_h;
 } NyxDict;
 
 /* Com 32 bits de marca, a tabela vai até 2^32 lugares; cheia até 2/3. */
@@ -359,6 +417,71 @@ static uint64_t hash_texto(const char *p, int64_t n) {
     return siphash((const unsigned char *)p, n);
 }
 
+/* Hash adaptativo: cada dicionário começa com um hash rápido, que também
+ * usa a chave secreta (multiplicações de 128 bits). Sem a chave secreta, não
+ * dá para escolher chaves que colidem nele. Mas ele não tem a garantia do
+ * SipHash; então, se alguma busca passar por mais de LIMITE_SONDAS lugares
+ * (o que, com um hash bom e a tabela no máximo 2/3 cheia, praticamente não
+ * acontece por acaso), o dicionário passa a usar o SipHash para sempre e
+ * monta a tabela de novo. Assim o pior caso de uma busca continua limitado,
+ * e o caso comum custa duas multiplicações em vez de quatro rodadas do
+ * SipHash. */
+#ifndef LIMITE_SONDAS /* o teste tests/runtime/dict_forte.c usa 1 */
+#define LIMITE_SONDAS 1000
+#endif
+
+static uint64_t dobra(uint64_t a, uint64_t b) {
+    __uint128_t m = (__uint128_t)a * b;
+    return (uint64_t)m ^ (uint64_t)(m >> 64);
+}
+
+#define P0 0xa0761d6478bd642full
+#define P1 0xe7037ed1a0b428dbull
+#define P2 0x8ebc6af09c88c6e3ull
+#define P3 0x589965cc75374cc3ull
+
+static uint64_t rapido_int(int64_t k) {
+    uint64_t h = dobra((uint64_t)k ^ chave0, chave1 ^ P1);
+    return dobra(h ^ P2, (uint64_t)k ^ P3);
+}
+
+static uint64_t rapido_texto(const char *p, int64_t n) {
+    const unsigned char *s = (const unsigned char *)p;
+    uint64_t h = chave0 ^ ((uint64_t)n * P0);
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t m;
+        memcpy(&m, s + i, 8);
+        h = dobra(m ^ chave1, h ^ P1);
+    }
+    /* o resto (0 a 7 bytes), lido sem chamar memcpy: de 4 a 7 bytes, os 4
+     * primeiros e os 4 últimos (que se sobrepõem); de 1 a 3, o primeiro, o
+     * do meio e o último. Com o tamanho já misturado em h, cada texto dá um
+     * m diferente. */
+    const unsigned char *t = s + i;
+    int64_t r = n - i;
+    uint64_t m = 0;
+    if (r >= 4) {
+        uint32_t a, b;
+        memcpy(&a, t, 4);
+        memcpy(&b, t + r - 4, 4);
+        m = ((uint64_t)a << 32) | b;
+    } else if (r > 0) {
+        m = ((uint64_t)t[0] << 16) | ((uint64_t)t[r >> 1] << 8) | t[r - 1];
+    }
+    h = dobra(m ^ chave1 ^ P2, h ^ P3);
+    return dobra(h ^ P0, h ^ chave0 ^ P1);
+}
+
+/* Mesmos n bytes? Textos curtos (a maioria das chaves) são comparados aqui
+ * mesmo, sem chamar memcmp. */
+static int iguais(const char *a, const char *b, int64_t n) {
+    if (n > 16) return memcmp(a, b, (size_t)n) == 0;
+    for (int64_t i = 0; i < n; i++)
+        if (a[i] != b[i]) return 0;
+    return 1;
+}
+
 /* Sorteia a chave com o gerador de números aleatórios do sistema. */
 static void sorteia_chaves(void) {
     uint64_t k[2];
@@ -402,6 +525,9 @@ NyxDict *nyx_dict_new(int64_t chave_texto, int64_t tam_valor) {
     d->entradas = aloca(bytes(d->cap, d->tam_entrada));
     d->bits = 4;
     d->lugares = tabela_vazia(d->bits);
+    d->forte = 0;
+    d->longe = 0;
+    d->ult_ok = 0;
     return d;
 }
 
@@ -413,7 +539,9 @@ static uint64_t inicio(NyxDict *d, uint64_t h) { return h >> (64 - d->bits); }
 static uint64_t procura_int(NyxDict *d, uint64_t h, int64_t k) {
     uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
     uint32_t marca = (uint32_t)(h >> 32);
+    int64_t sondas = 0;
     for (uint64_t j = inicio(d, h);; j = (j + 1) & mascara) {
+        if (++sondas > LIMITE_SONDAS) d->longe = 1;
         uint64_t l = d->lugares[j];
         if (l == 0) return j;
         if ((uint32_t)(l >> 32) != marca) continue;
@@ -426,19 +554,22 @@ static uint64_t procura_int(NyxDict *d, uint64_t h, int64_t k) {
 static uint64_t procura_texto(NyxDict *d, uint64_t h, const char *p, int64_t n) {
     uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
     uint32_t marca = (uint32_t)(h >> 32);
+    int64_t sondas = 0;
     for (uint64_t j = inicio(d, h);; j = (j + 1) & mascara) {
+        if (++sondas > LIMITE_SONDAS) d->longe = 1;
         uint64_t l = d->lugares[j];
         if (l == 0) return j;
         if ((uint32_t)(l >> 32) != marca) continue;
         NyxStr c;
         memcpy(&c, entrada(d, (int64_t)(uint32_t)l - 1), sizeof c);
-        if (c.n == n && (n == 0 || memcmp(c.p, p, (size_t)n) == 0)) return j;
+        if (c.n == n && iguais(c.p, p, n)) return j;
     }
 }
 
 /* Tabela mais de 2/3 cheia: dobra. Cada lugar ocupado vai para a posição que
  * a marca dele indica na tabela nova (a marca são os bits de cima do hash). */
 static void cresce_tabela(NyxDict *d) {
+    d->ult_ok = 0;
     int64_t velho = (int64_t)1 << d->bits;
     uint64_t *antiga = d->lugares;
     d->bits++;
@@ -479,9 +610,53 @@ static void confere_carga(NyxDict *d) {
     if (d->tamanho * 3 > ((int64_t)1 << d->bits) * 2) cresce_tabela(d);
 }
 
+/* Uma busca foi longe demais com o hash rápido: passa para o SipHash e
+ * põe cada chave de novo na tabela, com o hash novo. */
+static void fortalece(NyxDict *d) {
+    d->ult_ok = 0;
+    d->forte = 1;
+    d->longe = 0;
+    int64_t n = (int64_t)1 << d->bits;
+    memset(d->lugares, 0, (size_t)n * sizeof(uint64_t));
+    uint64_t mascara = (uint64_t)n - 1;
+    for (int64_t i = 0; i < d->tamanho; i++) {
+        char *e = entrada(d, i);
+        uint64_t h;
+        if (d->chave_texto) {
+            NyxStr c;
+            memcpy(&c, e, sizeof c);
+            h = hash_texto(c.p, c.n);
+        } else {
+            int64_t k;
+            memcpy(&k, e, 8);
+            h = hash_int(k);
+        }
+        uint64_t j = inicio(d, h);
+        while (d->lugares[j] != 0) j = (j + 1) & mascara;
+        d->lugares[j] = (h >> 32 << 32) | (uint64_t)(i + 1);
+    }
+}
+
 static void *lugar_int(NyxDict *d, int64_t k, int cria) {
-    uint64_t h = hash_int(k);
-    uint64_t j = procura_int(d, h, k);
+    uint64_t h, j;
+    if (d->ult_ok == 1 && d->ult_k == k) {
+        /* mesma chave da última busca, e desde então só ela pode ter
+         * entrado (toda busca guarda a sua chave aqui antes de inserir) e a
+         * tabela não cresceu: o lugar continua o mesmo */
+        h = d->ult_h;
+        j = d->ult_j;
+    } else {
+        h = d->forte ? hash_int(k) : rapido_int(k);
+        j = procura_int(d, h, k);
+        if (d->longe && !d->forte) {
+            fortalece(d);
+            return lugar_int(d, k, cria);
+        }
+        d->ult_ok = 1;
+        d->ult_k = k;
+        d->ult_h = h;
+        d->ult_j = j;
+    }
     uint64_t l = d->lugares[j];
     if (l != 0) return entrada(d, (int64_t)(uint32_t)l - 1) + 8;
     if (!cria) return NULL;
@@ -492,9 +667,25 @@ static void *lugar_int(NyxDict *d, int64_t k, int cria) {
 }
 
 static void *lugar_texto(NyxDict *d, const char *p, int64_t n, int cria) {
-    uint64_t h = hash_texto(p, n);
+    /* a última chave achada: compara com a cópia que o dicionário guarda */
+    if (d->ult_ok == 2) {
+        uint64_t l = d->lugares[d->ult_j];
+        NyxStr c;
+        char *e = entrada(d, (int64_t)(uint32_t)l - 1);
+        memcpy(&c, e, sizeof c);
+        if (c.n == n && iguais(c.p, p, n)) return e + sizeof(NyxStr);
+    }
+    uint64_t h = d->forte ? hash_texto(p, n) : rapido_texto(p, n);
     uint64_t j = procura_texto(d, h, p, n);
+    if (d->longe && !d->forte) {
+        fortalece(d);
+        return lugar_texto(d, p, n, cria);
+    }
     uint64_t l = d->lugares[j];
+    if (l != 0) {
+        d->ult_ok = 2;
+        d->ult_j = j;
+    }
     if (l != 0) return entrada(d, (int64_t)(uint32_t)l - 1) + sizeof(NyxStr);
     if (!cria) return NULL;
     char *e = nova_entrada(d, j, h);
@@ -840,7 +1031,7 @@ void nyx_print_repr_str(const char *p, int64_t n) {
 
 /* Copia n bytes para memória nova e devolve o texto. */
 static NyxStr copia(const char *buf, size_t n) {
-    char *p = aloca(n);
+    char *p = aloca_fixa(n);
     memcpy(p, buf, n);
     NyxStr s = {p, (int64_t)n};
     return s;
@@ -939,12 +1130,17 @@ int64_t nyx_ord(const char *p, int64_t n, int64_t linha) {
 void nyx_chr(int64_t cp, int64_t linha, NyxStr *out) {
     if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
         nyx_falha(linha, "chr() recebeu %lld, que não é um caractere Unicode", (long long)cp);
+    /* ASCII: aponta para uma tabela fixa, sem memória nova */
+    static char ascii[128];
+    if (cp < 0x80) {
+        ascii[cp] = (char)cp;
+        out->p = &ascii[cp];
+        out->n = 1;
+        return;
+    }
     char buf[4];
     size_t n;
-    if (cp < 0x80) {
-        buf[0] = (char)cp;
-        n = 1;
-    } else if (cp < 0x800) {
+    if (cp < 0x800) {
         buf[0] = (char)(0xC0 | (cp >> 6));
         buf[1] = (char)(0x80 | (cp & 0x3F));
         n = 2;
