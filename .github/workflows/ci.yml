@@ -69,3 +69,6 @@ jobs:
         run: cargo build --release --locked
       - name: Testes da linguagem
         run: bash tests/run_tests.sh
+      - name: Lexer em Nyx igual ao lexer em Rust
+        working-directory: .
+        run: bash compilador/testes/compara_tokens.sh

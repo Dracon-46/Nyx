@@ -68,6 +68,7 @@ cargo build --release
 ./target/release/nyx run prog.nyx a b         # passa 'a' e 'b' para args()
 ./target/release/nyx build examples/ola.nyx -o ola   # gera o executável
 ./target/release/nyx ir examples/ola.nyx       # mostra o LLVM IR gerado
+./target/release/nyx tokens examples/ola.nyx   # mostra os tokens do lexer
 tests/run_tests.sh                             # roda os testes
 ```
 

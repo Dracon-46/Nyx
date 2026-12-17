@@ -1,0 +1,329 @@
+# Lexer da Nyx, escrito em Nyx: transforma o texto do programa em tokens.
+#
+# É a tradução de lang/src/lexer.rs. Os dois têm que dar exatamente os mesmos
+# tokens: compilador/testes/compara_tokens.sh confere isso em todos os
+# arquivos .nyx do repositório.
+#
+# O tipo de cada token é um texto:
+# - palavras-chave e sinais: o próprio texto ("func", "+", "**=", "(")
+# - "inteiro", "decimal", "texto" e "nome": o valor fica no campo `texto`
+# - "nova_linha", "recuo", "fim_recuo" e "fim": a estrutura dos blocos
+#
+# Blocos: por indentação (gera "recuo" e "fim_recuo" quando o recuo muda) ou
+# por chaves (dentro de { } a indentação é ignorada e as quebras de linha
+# separam comandos). Dentro de ( ) e [ ] as quebras de linha são ignoradas.
+#
+# O texto é percorrido byte a byte (UTF-8). As colunas contam caracteres,
+# como no lexer em Rust: os bytes de continuação de um caractere acentuado
+# não avançam a coluna.
+
+import erros
+
+struct Token:
+    tipo: str
+    texto: str
+    linha: int
+    coluna: int
+
+struct Lexer:
+    arquivo: str
+    fonte: str
+    pos: int
+    linha: int
+    coluna: int
+    saida: list[Token]
+    recuos: list[int]
+    pilha: list[str]
+    inicio_linha: bool
+    palavras: dict[str, bool]
+    sinais: dict[str, bool]
+
+func lex(arquivo: str, fonte: str) -> list[Token]:
+    lx = Lexer(arquivo, fonte, 0, 1, 1, [], [0], [], true, lex_palavras(), lex_sinais())
+    while true:
+        # indentação só conta fora de qualquer ( ), [ ] ou { }
+        if lx.inicio_linha and len(lx.pilha) == 0:
+            lex_recuo(lx)
+        lx.inicio_linha = false
+        linha = lx.linha
+        coluna = lx.coluna
+        b = lex_olha(lx)
+        if b == -1:
+            break
+        if b == 32 or b == 13:
+            lex_avanca(lx)
+        elif b == 9:
+            lex_falha(lx, linha, coluna, "tab não é permitido; use espaços")
+        elif b == 35:
+            # comentário: até o fim da linha
+            while lex_olha(lx) != -1 and lex_olha(lx) != 10:
+                lex_avanca(lx)
+        elif b == 10:
+            lex_avanca(lx)
+            lex_nova_linha(lx, linha, coluna)
+            lx.inicio_linha = true
+        elif lex_eh_digito(b):
+            lex_numero(lx)
+        elif b == 34:
+            lex_texto(lx)
+        elif lex_comeca_nome(b):
+            lex_nome(lx)
+        else:
+            lex_sinal(lx)
+    linha = lx.linha
+    coluna = lx.coluna
+    if len(lx.pilha) > 0:
+        lex_falha(lx, linha, coluna, "'" + lx.pilha[-1] + "' aberto e nunca fechado")
+    lex_nova_linha(lx, linha, coluna)
+    while len(lx.recuos) > 1:
+        lx.recuos.pop()
+        lex_empurra(lx, "fim_recuo", "", linha, coluna)
+    lex_empurra(lx, "fim", "", linha, coluna)
+    return lx.saida
+
+func lex_palavras() -> dict[str, bool]:
+    d: dict[str, bool] = {}
+    for p in ["func", "struct", "enum", "match", "case", "in", "for", "pass",
+              "import", "return", "if", "elif", "else", "while", "break",
+              "continue", "true", "false", "and", "or", "not"]:
+        d[p] = true
+    return d
+
+# Todos os sinais da linguagem. O mais comprido ganha: "**=" é um sinal só.
+func lex_sinais() -> dict[str, bool]:
+    d: dict[str, bool] = {}
+    for s in ["+", "-", "*", "/", "%", "**", "//", "///",
+              "==", "!=", "<", "<=", ">", ">=",
+              "&", "|", "^", "~", "<<", ">>",
+              "=", "+=", "-=", "*=", "/=", "%=", "**=", "//=", "///=",
+              "&=", "|=", "^=", "<<=", ">>=",
+              "->", ":", ",", ".", ";", "(", ")", "[", "]", "{", "}"]:
+        d[s] = true
+    return d
+
+# ---------- andar pelo texto ----------
+
+# O byte atual, ou -1 no fim do texto.
+func lex_olha(lx: Lexer) -> int:
+    if lx.pos >= len(lx.fonte):
+        return -1
+    return byte(lx.fonte, lx.pos)
+
+# O byte depois do atual, ou -1.
+func lex_olha2(lx: Lexer) -> int:
+    if lx.pos + 1 >= len(lx.fonte):
+        return -1
+    return byte(lx.fonte, lx.pos + 1)
+
+func lex_avanca(lx: Lexer):
+    b = byte(lx.fonte, lx.pos)
+    lx.pos += 1
+    if b == 10:
+        lx.linha += 1
+        lx.coluna = 1
+    elif b & 192 != 128:
+        # 10xxxxxx é continuação de um caractere: não conta como coluna nova
+        lx.coluna += 1
+
+func lex_empurra(lx: Lexer, tipo: str, texto: str, linha: int, coluna: int):
+    lx.saida.append(Token(tipo, texto, linha, coluna))
+
+func lex_falha(lx: Lexer, linha: int, coluna: int, msg: str):
+    erro_fatal(lx.arquivo, lx.fonte, linha, coluna, msg)
+
+func lex_eh_digito(b: int) -> bool:
+    return b >= 48 and b <= 57
+
+# Letras, _ e qualquer caractere fora do ASCII (letras acentuadas).
+func lex_comeca_nome(b: int) -> bool:
+    return (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or b == 95 or b >= 128
+
+func lex_continua_nome(b: int) -> bool:
+    return lex_comeca_nome(b) or lex_eh_digito(b)
+
+# Quantos bytes tem o caractere que começa com o byte b.
+func lex_tam_caractere(b: int) -> int:
+    if b < 128:
+        return 1
+    if b < 224:
+        return 2
+    if b < 240:
+        return 3
+    return 4
+
+# ---------- quebras de linha e indentação ----------
+
+# Quebra de linha separa comandos fora de ( ) e [ ]. Não repete separador.
+func lex_nova_linha(lx: Lexer, linha: int, coluna: int):
+    if len(lx.pilha) > 0 and lx.pilha[-1] != "{":
+        return
+    if len(lx.saida) == 0:
+        return
+    ult = lx.saida[-1].tipo
+    if ult == "nova_linha" or ult == "recuo" or ult == "{" or ult == ";":
+        return
+    lex_empurra(lx, "nova_linha", "", linha, coluna)
+
+# No começo de cada linha, mede o recuo e gera "recuo" ou "fim_recuo".
+# Linhas vazias ou só com comentário não contam.
+func lex_recuo(lx: Lexer):
+    while true:
+        largura = 0
+        p = lx.pos
+        while p < len(lx.fonte):
+            c = byte(lx.fonte, p)
+            if c == 32:
+                largura += 1
+            elif c == 9:
+                lex_falha(lx, lx.linha, largura + 1, "tab não é permitido; use espaços")
+            else:
+                break
+            p += 1
+        if p >= len(lx.fonte):
+            return
+        c = byte(lx.fonte, p)
+        if c == 10 or c == 13 or c == 35:
+            # linha vazia ou só comentário: pula inteira
+            while lx.pos < len(lx.fonte):
+                b = byte(lx.fonte, lx.pos)
+                lex_avanca(lx)
+                if b == 10:
+                    break
+            continue
+        while lx.pos < p:
+            lex_avanca(lx)
+        linha = lx.linha
+        atual = lx.recuos[-1]
+        if largura > atual:
+            lx.recuos.append(largura)
+            lex_empurra(lx, "recuo", "", linha, 1)
+        elif largura < atual:
+            while largura < lx.recuos[-1]:
+                lx.recuos.pop()
+                lex_empurra(lx, "fim_recuo", "", linha, 1)
+            if largura != lx.recuos[-1]:
+                lex_falha(lx, linha, largura + 1, "a indentação não bate com nenhum bloco de fora")
+        return
+
+# ---------- números, textos, nomes e sinais ----------
+
+func lex_numero(lx: Lexer):
+    linha = lx.linha
+    coluna = lx.coluna
+    digitos = ""
+    decimal = false
+    while true:
+        b = lex_olha(lx)
+        if lex_eh_digito(b) or b == 95:
+            # 1_000_000: o _ só ajuda a ler
+            if b != 95:
+                digitos += lx.fonte[lx.pos]
+            lex_avanca(lx)
+        elif b == 46 and not decimal and lex_eh_digito(lex_olha2(lx)):
+            decimal = true
+            digitos += "."
+            lex_avanca(lx)
+        else:
+            break
+    if decimal:
+        lex_empurra(lx, "decimal", digitos, linha, coluna)
+        return
+    # sem zeros à esquerda, para comparar com o maior int
+    i = 0
+    while i < len(digitos) - 1 and digitos[i] == "0":
+        i += 1
+    digitos = digitos[i:]
+    if len(digitos) > 19 or (len(digitos) == 19 and digitos > "9223372036854775807"):
+        lex_falha(lx, linha, coluna, "número inteiro grande demais para int")
+    lex_empurra(lx, "inteiro", digitos, linha, coluna)
+
+func lex_texto(lx: Lexer):
+    linha = lx.linha
+    coluna = lx.coluna
+    lex_avanca(lx)
+    valor = ""
+    # pedaço sem barras invertidas desde `inicio`: copiado de uma vez
+    inicio = lx.pos
+    while true:
+        b = lex_olha(lx)
+        if b == -1 or b == 10:
+            lex_falha(lx, linha, coluna, "texto sem aspas de fechamento")
+        if b == 34:
+            valor += lx.fonte[inicio:lx.pos]
+            lex_avanca(lx)
+            break
+        if b == 92:
+            valor += lx.fonte[inicio:lx.pos]
+            lex_avanca(lx)
+            e = lex_olha(lx)
+            match e:
+                case 110:
+                    valor += "\n"
+                case 116:
+                    valor += "\t"
+                case 92:
+                    valor += "\\"
+                case 34:
+                    valor += "\""
+                case 48:
+                    valor += "\0"
+                case _:
+                    if e != -1:
+                        lex_avanca(lx)
+                    lex_falha(lx, lx.linha, lx.coluna, "barra invertida desconhecida dentro do texto")
+            lex_avanca(lx)
+            inicio = lx.pos
+        else:
+            lex_avanca(lx)
+    lex_empurra(lx, "texto", valor, linha, coluna)
+
+func lex_nome(lx: Lexer):
+    linha = lx.linha
+    coluna = lx.coluna
+    inicio = lx.pos
+    while lex_continua_nome(lex_olha(lx)):
+        lex_avanca(lx)
+    s = lx.fonte[inicio:lx.pos]
+    if s in lx.palavras:
+        lex_empurra(lx, s, "", linha, coluna)
+    else:
+        lex_empurra(lx, "nome", s, linha, coluna)
+
+# O sinal mais comprido primeiro (4, 3, 2 e 1 bytes).
+func lex_sinal(lx: Lexer):
+    linha = lx.linha
+    coluna = lx.coluna
+    n = 4
+    while n >= 1:
+        if lx.pos + n <= len(lx.fonte):
+            s = lx.fonte[lx.pos:lx.pos + n]
+            if s in lx.sinais:
+                for i in range(n):
+                    lex_avanca(lx)
+                lex_empurra_sinal(lx, s, linha, coluna)
+                return
+        n -= 1
+    c = lx.fonte[lx.pos:lx.pos + lex_tam_caractere(lex_olha(lx))]
+    lex_falha(lx, linha, coluna, "caractere inesperado '" + c + "'")
+
+# Guarda o sinal. ( [ { abrem um par; ) ] } fecham o par de cima.
+func lex_empurra_sinal(lx: Lexer, s: str, linha: int, coluna: int):
+    if s == "(" or s == "[" or s == "{":
+        lx.pilha.append(s)
+    elif s == ")" or s == "]" or s == "}":
+        abre = "("
+        if s == "]":
+            abre = "["
+        elif s == "}":
+            abre = "{"
+        if len(lx.pilha) == 0 or lx.pilha[-1] != abre:
+            lex_falha(lx, linha, coluna, "'" + s + "' inesperado")
+        lx.pilha.pop()
+        if s == "}":
+            # fecha o último comando do bloco antes do }
+            ult = ""
+            if len(lx.saida) > 0:
+                ult = lx.saida[-1].tipo
+            if ult != "nova_linha" and ult != "{" and ult != ";":
+                lex_empurra(lx, "nova_linha", "", linha, coluna)
+    lex_empurra(lx, s, "", linha, coluna)

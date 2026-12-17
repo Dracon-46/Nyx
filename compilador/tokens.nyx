@@ -1,0 +1,47 @@
+# Mostra os tokens de um arquivo, um por linha, no mesmo formato do
+# `nyx tokens` do compilador em Rust. Serve para conferir que o lexer em
+# Nyx dá exatamente os mesmos tokens (testes/compara_tokens.sh).
+#
+# uso: tokens <arquivo.nyx>
+
+import lexer
+
+# Texto numa linha só: \n, \t, \r, \\, \" e \0 escritos com barra.
+func escapa(s: str) -> str:
+    r = ""
+    for c in s:
+        match c:
+            case "\n":
+                r += "\\n"
+            case "\t":
+                r += "\\t"
+            case "\\":
+                r += "\\\\"
+            case "\"":
+                r += "\\\""
+            case "\0":
+                r += "\\0"
+            case _:
+                if byte(c, 0) == 13:
+                    r += "\\r"
+                else:
+                    r += c
+    return r
+
+a = args()
+if len(a) != 1:
+    print("uso: tokens <arquivo.nyx>")
+    exit(2)
+caminho = a[0]
+for t in lex(caminho, read_file(caminho)):
+    linha = str(t.linha) + ":" + str(t.coluna) + " " + t.tipo
+    match t.tipo:
+        case "inteiro" | "nome":
+            linha += " " + t.texto
+        case "decimal":
+            linha += " " + str(float(t.texto))
+        case "texto":
+            linha += " " + escapa(t.texto)
+        case _:
+            pass
+    print(linha)

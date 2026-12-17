@@ -36,6 +36,9 @@ Não existe conversão automática entre `int` e `float`. Para converter:
 
 ## Variáveis
 
+Nomes começam com letra, `_` ou qualquer caractere fora do ASCII (`ação`,
+`π`), e continuam com esses ou com dígitos.
+
 Duas formas, à escolha de quem escreve:
 
 ```nyx
@@ -388,13 +391,14 @@ match t:
 | `len(x)`     | tamanho do texto em bytes, ou quantos itens a lista ou o dicionário tem |
 | `ord(c)`     | código Unicode de um caractere (`ord("A")` = 65)             |
 | `chr(n)`     | caractere de um código Unicode (`chr(65)` = `"A"`)           |
+| `byte(t, i)` | o byte na posição `i` do texto, de 0 a 255 (`byte("A", 0)` = 65), sem criar texto novo |
 | `read_file(caminho)` | o arquivo inteiro, como `str`                        |
 | `write_file(caminho, texto)` | cria ou substitui o arquivo com o texto      |
 | `args()`     | argumentos da linha de comando (`list[str]`), sem o nome do programa |
 | `run(comando)` | roda um comando no terminal do sistema e devolve o código de saída |
 | `exit(codigo)` | encerra o programa com esse código (0 = deu certo)         |
 
-`int("12a")`, `chr(-1)`, `ord("ab")` e `read_file` de um arquivo que não
+`int("12a")`, `chr(-1)`, `ord("ab")`, `byte("ab", 5)` e `read_file` de um arquivo que não
 existe param o programa com a linha do erro.
 
 Com `nyx run`, o que vem depois do arquivo vai para o programa:

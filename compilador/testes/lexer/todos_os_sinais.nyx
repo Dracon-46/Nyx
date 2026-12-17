@@ -1,0 +1,29 @@
+# Todos os sinais, palavras-chave, escapes e nomes com acento.
+a = 1 + 2 - 3 * 4 / 5 % 6 ** 7 // 8 /// 9
+b = a == 1 != 2 < 3 <= 4 > 5 >= 6
+c = 1 & 2 | 3 ^ ~4 << 5 >> 6
+a += 1; a -= 1; a *= 1; a /= 1; a %= 1; a **= 1; a //= 1; a ///= 1
+a &= 1; a |= 1; a ^= 1; a <<= 1; a >>= 1
+func f(x: int) -> int { return x }
+struct S { a: int }
+enum E { A; B(x: int) }
+x = [1, 2,
+     3]
+d = {"a": 1,
+     "b": 2}
+for i in range(3):
+    if i == 0 and not false or true:
+        pass
+    elif i in [1]:
+        continue
+    else:
+        break
+while false:
+    pass
+match 1:
+    case _:
+        pass
+import algo
+t = "aspas \" barra \\ nova\nlinha tab\t zero\0 fim"
+vazio = ""
+número_ação = 1_000_000 + 3.14_15 + 0.5

@@ -1,0 +1,39 @@
+# Mensagens de erro do compilador, no mesmo formato do compilador em Rust:
+#
+#   arquivo.nyx:3:7: erro: mensagem
+#     3 | a linha do código
+#       |       ^
+
+# Mostra o erro e encerra a compilação.
+func erro_fatal(arquivo: str, fonte: str, linha: int, coluna: int, msg: str):
+    numero = str(linha)
+    print(arquivo + ":" + numero + ":" + str(coluna) + ": erro: " + msg)
+    print("  " + numero + " | " + linha_do_fonte(fonte, linha))
+    print("  " + espacos(len(numero)) + " | " + espacos(coluna - 1) + "^")
+    exit(1)
+
+# O texto da linha n (contando de 1), sem o \r de arquivos do Windows.
+# Linha que não existe: texto vazio.
+func linha_do_fonte(fonte: str, n: int) -> str:
+    linha = 1
+    inicio = 0
+    i = 0
+    while i < len(fonte) and linha < n:
+        if byte(fonte, i) == 10:
+            linha += 1
+            inicio = i + 1
+        i += 1
+    if linha < n:
+        return ""
+    fim = inicio
+    while fim < len(fonte) and byte(fonte, fim) != 10:
+        fim += 1
+    if fim > inicio and byte(fonte, fim - 1) == 13:
+        fim -= 1
+    return fonte[inicio:fim]
+
+func espacos(n: int) -> str:
+    s = ""
+    for i in range(n):
+        s += " "
+    return s

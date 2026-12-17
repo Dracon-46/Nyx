@@ -1,0 +1,3 @@
+ação = "é"
+print(ação)  # comentário com acento: ç
+x = "ç" + ação + →

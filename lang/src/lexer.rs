@@ -210,7 +210,7 @@ impl<'a> Lexer<'a> {
                 }
                 '0'..='9' => self.number()?,
                 '"' => self.string()?,
-                c if c.is_alphabetic() || c == '_' => self.ident(),
+                c if starts_name(c) => self.ident(),
                 _ => self.symbol()?,
             }
         }
@@ -353,7 +353,7 @@ impl<'a> Lexer<'a> {
         let (line, col) = (self.line, self.col);
         let mut s = String::new();
         while let Some(c) = self.peek() {
-            if c.is_alphanumeric() || c == '_' {
+            if starts_name(c) || c.is_ascii_digit() {
                 s.push(c);
                 self.bump();
             } else {
@@ -438,6 +438,13 @@ impl<'a> Lexer<'a> {
         self.push(tok, line, col);
         Ok(())
     }
+}
+
+/// Nomes começam com letra ASCII, `_` ou qualquer caractere fora do ASCII
+/// (letras acentuadas: `ação`). Depois, também dígitos. A regra é a mesma do
+/// lexer escrito em Nyx, que olha bytes e não tem tabela de letras Unicode.
+fn starts_name(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_' || !c.is_ascii()
 }
 
 /// Todos os sinais da linguagem. É o mesmo papel do dicionário SINAIS do leitor em Python.
