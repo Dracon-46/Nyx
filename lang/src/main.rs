@@ -4,6 +4,7 @@
 //!   nyx run   arquivo.nyx            compila e executa
 //!   nyx build arquivo.nyx [-o saida] gera o executável
 //!   nyx ir    arquivo.nyx            mostra o LLVM IR gerado
+//!   nyx tokens arquivo.nyx           mostra os tokens (para conferir o lexer em Nyx)
 
 mod ast;
 mod checker;
@@ -20,7 +21,7 @@ const RUNTIME_C: &str = include_str!("../runtime/nyx_rt.c");
 
 fn usage() -> ! {
     eprintln!(
-        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx> [argumentos...]\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>"
+        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx> [argumentos...]\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>\n  nyx tokens <arquivo.nyx>"
     );
     exit(2);
 }
@@ -42,6 +43,75 @@ fn compile_to_ir(path: &str) -> String {
             exit(1);
         }
     }
+}
+
+/// Mostra os tokens de um arquivo, um por linha: `linha:coluna tipo valor`.
+/// O lexer escrito em Nyx (compilador/tokens.nyx) imprime no mesmo formato,
+/// e compilador/testes/compara_tokens.sh compara os dois.
+fn print_tokens(path: &str) {
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("erro: não consegui ler '{}': {}", path, e);
+            exit(1);
+        }
+    };
+    match lexer::lex(&src) {
+        Ok(tokens) => {
+            for t in tokens {
+                let (tipo, valor) = match &t.tok {
+                    lexer::Tok::Int(v) => ("inteiro", Some(v.to_string())),
+                    lexer::Tok::Float(v) => ("decimal", Some(float_repr(*v))),
+                    lexer::Tok::Str(s) => ("texto", Some(escape(s))),
+                    lexer::Tok::Ident(s) => ("nome", Some(s.clone())),
+                    lexer::Tok::Newline => ("nova_linha", None),
+                    lexer::Tok::Indent => ("recuo", None),
+                    lexer::Tok::Dedent => ("fim_recuo", None),
+                    lexer::Tok::Eof => ("fim", None),
+                    other => (parser::symbol_text(other), None),
+                };
+                match valor {
+                    Some(v) => println!("{}:{} {} {}", t.line, t.col, tipo, v),
+                    None => println!("{}:{} {}", t.line, t.col, tipo),
+                }
+            }
+        }
+        Err(e) => {
+            eprint!("{}", e.render(path, &src));
+            exit(1);
+        }
+    }
+}
+
+/// Número decimal escrito como o `repr` do Python (e o `str()` da Nyx): o
+/// Rust escreve `1e-5` e `1e16`; o Python, `1e-05` e `1e+16`.
+fn float_repr(v: f64) -> String {
+    let s = format!("{:?}", v);
+    match s.split_once('e') {
+        Some((mantissa, exp)) => {
+            let e: i32 = exp.parse().unwrap_or(0);
+            let sinal = if e < 0 { '-' } else { '+' };
+            format!("{}e{}{:02}", mantissa, sinal, e.abs())
+        }
+        None => s,
+    }
+}
+
+/// Texto com \n, \t, \\, \" e \0 escritos com barra, numa linha só.
+fn escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Entrega o IR e o runtime ao clang, que otimiza e gera o executável.
@@ -91,6 +161,7 @@ fn main() {
     let (cmd, file) = (args[0].as_str(), args[1].as_str());
     match cmd {
         "ir" => print!("{}", compile_to_ir(file)),
+        "tokens" => print_tokens(file),
         "build" => {
             let out = match args.iter().position(|a| a == "-o") {
                 Some(i) if i + 1 < args.len() => PathBuf::from(&args[i + 1]),

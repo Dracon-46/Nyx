@@ -977,7 +977,7 @@ fn describe(t: &Tok) -> String {
     }
 }
 
-fn symbol_text(t: &Tok) -> &'static str {
+pub fn symbol_text(t: &Tok) -> &'static str {
     match t {
         Tok::Func => "func",
         Tok::Struct => "struct",

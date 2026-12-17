@@ -95,7 +95,7 @@ fn is_generic(f: &FnDef) -> bool {
     f.params.iter().any(|(_, t)| t.is_none())
 }
 
-const BUILTINS: [&str; 13] = [
+const BUILTINS: [&str; 14] = [
     "print",
     "int",
     "float",
@@ -109,6 +109,7 @@ const BUILTINS: [&str; 13] = [
     "exit",
     "run",
     "range",
+    "byte",
 ];
 
 /// Nomes que uma struct não pode ter: os tipos que já existem.
@@ -1135,8 +1136,9 @@ impl<'a> Checker<'a> {
             "range" => Err(err(
                 "range() só pode ser usado em um for: for i in range(10):".to_string(),
             )),
-            "read_file" | "write_file" | "args" | "exit" | "run" => {
+            "read_file" | "write_file" | "args" | "exit" | "run" | "byte" => {
                 let (params, ret): (&[Type], Type) = match name {
+                    "byte" => (&[Type::Str, Type::I64], Type::I64),
                     "read_file" => (&[Type::Str], Type::Str),
                     "write_file" => (&[Type::Str, Type::Str], Type::Unit),
                     "args" => (&[], Type::list_of(Type::Str)),

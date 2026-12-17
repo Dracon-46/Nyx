@@ -2085,6 +2085,26 @@ impl<'a> Gen<'a> {
                 let v = self.expr(&args[0]);
                 self.builtin(name, v, ty, line)
             }
+            "byte" => {
+                // o byte i do texto, como número de 0 a 255: o mesmo endereço
+                // que s[i] (com a checagem de limites) e um load de 1 byte
+                let s = self.expr(&args[0]);
+                let i = self.expr(&args[1]);
+                let (c, p, b, t) = (
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                );
+                self.emit(&format!(
+                    "{} = call %nyx.str @nyx_str_index(%nyx.str {}, i64 {}, i64 {})",
+                    c, s.op, i.op, line
+                ));
+                self.emit(&format!("{} = extractvalue %nyx.str {}, 0", p, c));
+                self.emit(&format!("{} = load i8, ptr {}", b, p));
+                self.emit(&format!("{} = zext i8 {} to i64", t, b));
+                Val { op: t, ty }
+            }
             "read_file" | "write_file" | "args" | "exit" | "run" => {
                 let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
                 // textos vão como dois valores: endereço e tamanho

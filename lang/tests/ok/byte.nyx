@@ -1,0 +1,7 @@
+# byte(texto, i) devolve o byte na posição i (0 a 255), sem criar texto novo.
+t = "Az é"
+i = 0
+while i < len(t):
+    print(byte(t, i))
+    i += 1
+print(byte("0", 0) - 48)
