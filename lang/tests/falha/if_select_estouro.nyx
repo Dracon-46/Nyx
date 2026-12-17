@@ -1,0 +1,7 @@
+grande = 9223372036854775807
+x = 0
+if grande < 0:
+    x = 1
+else:
+    x = grande * 2
+print(x)

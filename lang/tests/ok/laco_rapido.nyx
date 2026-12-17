@@ -1,0 +1,49 @@
+# Laços que usam a cópia rápida (conferida antes) e laços que não podem.
+l = [1, 2, 3, 4, 5, 6, 7, 8]
+s = 0
+for i in range(len(l)):
+    s += l[i] * 2
+print(s)
+# índice com base: c[i * n + j]
+n = 3
+m = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+for i in range(n):
+    for j in range(n):
+        m[i * n + j] = i * 10 + j
+print(m)
+# índice que anda para trás: l[k - 1]
+t = 0
+for k in range(1, 9):
+    t += l[k - 1]
+print(t)
+# índice com resultado conhecido: (i * 7) % 8
+u = 0
+for i in range(100):
+    u += l[(i * 7) % 8]
+print(u)
+# range negativo e vazio: usam o laço normal
+neg = 0
+for i in range(-3, 3):
+    neg += i
+print(neg)
+for i in range(5, 2):
+    print(i)
+# lista que cresce no laço: não usa a cópia rápida para ela
+g = [1]
+for i in range(5):
+    g.append(g[i] * 2)
+print(g)
+# acumulador com conta conhecida
+total = 0
+for i in range(1000):
+    total += (i * 7) % 13 - 6
+print(total)
+# break e continue na cópia rápida
+b = 0
+for i in range(len(l)):
+    if l[i] == 3:
+        continue
+    if l[i] == 6:
+        break
+    b += l[i]
+print(b)
