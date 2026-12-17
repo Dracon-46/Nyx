@@ -204,6 +204,24 @@ Os comandos fora de funções formam o programa principal e rodam em ordem, como
 em um script Python. Na v0, funções não enxergam variáveis do programa
 principal.
 
+### Vários arquivos: import
+
+```nyx
+import lexer            # carrega lexer.nyx
+import util.textos      # carrega util/textos.nyx
+```
+
+- Como no Python, os caminhos partem da pasta do arquivo principal, seja qual
+  for o arquivo que tem o `import`.
+- Cada arquivo entra uma vez só, mesmo que vários arquivos o importem.
+- As funções, structs e enums de todos os arquivos ficam juntas, num espaço
+  de nomes só: dois arquivos não podem definir o mesmo nome.
+- Um arquivo importado só pode ter `func`, `struct`, `enum` e `import`; os
+  comandos soltos ficam no arquivo principal.
+- `import` só aparece no nível de fora, nunca dentro de blocos.
+- Erros mostram o arquivo certo, também durante a execução:
+  `erro em lista.nyx, linha 3: índice 2 fora da lista de tamanho 2`.
+
 ## Textos
 
 Um texto é um par (endereço, tamanho), como em Rust e Go: saber o tamanho é

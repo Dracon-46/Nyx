@@ -1,0 +1,7 @@
+# Módulo usado por tests/ok/importa.nyx.
+struct Ponto:
+    x: int
+    y: int
+
+func soma(a: Ponto, b: Ponto) -> Ponto:
+    return Ponto(a.x + b.x, a.y + b.y)

@@ -1,0 +1,3 @@
+# Módulo usado por tests/falha/erro_em_modulo.nyx.
+func terceiro(l: list[int]) -> int:
+    return l[2]

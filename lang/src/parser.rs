@@ -9,11 +9,13 @@ use crate::ast::*;
 use crate::error::CompileError;
 use crate::lexer::{Tok, Token};
 
-pub fn parse(tokens: Vec<Token>) -> Result<Program, CompileError> {
+/// `first_id`: o id da primeira expressão. Com vários arquivos, cada um
+/// continua a numeração do anterior, para os ids não se repetirem.
+pub fn parse(tokens: Vec<Token>, first_id: usize) -> Result<Program, CompileError> {
     let mut p = Parser {
         toks: tokens,
         pos: 0,
-        next_id: 0,
+        next_id: first_id,
     };
     p.program()
 }
@@ -103,11 +105,22 @@ impl Parser {
     fn program(&mut self) -> PResult<Program> {
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut imports = Vec::new();
         let mut fns = Vec::new();
         let mut main = Vec::new();
         self.skip_separators();
         while !self.check(&Tok::Eof) {
-            if self.check(&Tok::Struct) {
+            if self.check(&Tok::Import) {
+                let t = self.advance();
+                // import lexer, ou import pasta.lexer (pasta/lexer.nyx)
+                let mut name = self.ident("o nome do arquivo a importar (ex.: import lexer)")?;
+                while self.eat(&Tok::Dot) {
+                    name.push('.');
+                    name.push_str(&self.ident("o nome depois de '.'")?);
+                }
+                self.end_of_stmt()?;
+                imports.push((name, t.line, t.col));
+            } else if self.check(&Tok::Struct) {
                 structs.push(self.struct_def()?);
             } else if self.check(&Tok::Enum) {
                 enums.push(self.enum_def()?);
@@ -125,6 +138,7 @@ impl Parser {
             enums,
             fns,
             main,
+            imports,
             expr_count: self.next_id,
         })
     }
@@ -450,6 +464,11 @@ impl Parser {
                 return Err(self.err_here(
                     "funções, structs e enums só podem ser definidos no nível de fora, não dentro de blocos",
                 ));
+            }
+            Tok::Import => {
+                return Err(
+                    self.err_here("import só pode aparecer no nível de fora, não dentro de blocos")
+                );
             }
             Tok::Match => {
                 let kind = self.match_stmt()?;
@@ -968,6 +987,7 @@ fn symbol_text(t: &Tok) -> &'static str {
         Tok::In => "in",
         Tok::For => "for",
         Tok::Pass => "pass",
+        Tok::Import => "import",
         Tok::Return => "return",
         Tok::If => "if",
         Tok::Elif => "elif",

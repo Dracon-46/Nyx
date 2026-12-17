@@ -10,7 +10,9 @@ use std::fmt::Write;
 use crate::ast::*;
 use crate::checker::{Checked, MAIN};
 
-pub fn generate(prog: &Program, checked: &Checked) -> String {
+/// `files`: o nome de cada arquivo do programa, para os erros em tempo de
+/// execução dizerem onde aconteceram (veja loader.rs).
+pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
     let mut g = Gen {
         checked,
         out: String::new(),
@@ -45,6 +47,23 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
             i, len, lit
         );
     }
+    // Nomes dos arquivos: o runtime usa para mostrar onde foi um erro.
+    let mut names = Vec::new();
+    for (k, f) in files.iter().enumerate() {
+        let (lit, len) = encode_string(f);
+        let _ = writeln!(
+            ir,
+            "@.arquivo.{} = private unnamed_addr constant [{} x i8] c\"{}\"",
+            k, len, lit
+        );
+        names.push(format!("ptr @.arquivo.{}", k));
+    }
+    let _ = writeln!(
+        ir,
+        "@nyx_arquivos = constant [{} x ptr] [{}]",
+        files.len(),
+        names.join(", ")
+    );
     ir.push_str(RUNTIME_DECLS);
     // Cada struct vira um tipo do LLVM com os campos em ordem.
     for s in &checked.structs {

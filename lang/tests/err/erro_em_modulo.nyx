@@ -1,0 +1,2 @@
+import modulos.com_erro
+print(f())

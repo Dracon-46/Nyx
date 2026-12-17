@@ -1,0 +1,16 @@
+# Importa geometria de novo: o arquivo entra uma vez só.
+import modulos.geometria
+
+enum Cor:
+    Vermelho
+    Azul
+
+func nome(c: Cor) -> str:
+    match c:
+        case Cor.Vermelho:
+            return "vermelho"
+        case Cor.Azul:
+            return "azul"
+
+func ponto_cor(c: Cor) -> Ponto:
+    return Ponto(len(nome(c)), 0)

@@ -1,0 +1,7 @@
+# import: funções, structs e enums de outros arquivos.
+import modulos.geometria
+import modulos.cores
+
+p = soma(Ponto(1, 2), Ponto(10, 20))
+print(p)
+print(nome(Cor.Azul), ponto_cor(Cor.Vermelho))

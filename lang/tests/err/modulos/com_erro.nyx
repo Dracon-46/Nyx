@@ -1,0 +1,3 @@
+# Módulo com um erro de tipo, para tests/err/erro_em_modulo.nyx.
+func f() -> int:
+    return "x"
