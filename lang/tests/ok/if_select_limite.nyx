@@ -1,0 +1,20 @@
+# 3*n+1 nos limites exatos do int: o maior e o menor n em que 3*n ainda cabe.
+alto = 3074457345618258602
+baixo = -3074457345618258602
+x = 0
+if alto > 0:
+    x = 3 * alto + 1
+else:
+    x = alto / 2
+print(x)
+if baixo < 0:
+    x = 3 * baixo + 1
+else:
+    x = baixo / 2
+print(x)
+y = 0
+if baixo > 0:
+    y = 1
+else:
+    y = 2 * baixo - 7
+print(y)

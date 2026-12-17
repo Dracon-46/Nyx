@@ -2,7 +2,8 @@
 //!
 //! Uso:
 //!   nyx run   arquivo.nyx            compila e executa
-//!   nyx build arquivo.nyx [-o saida] gera o executável
+//!   nyx build arquivo.nyx [-o saida] gera o executável (--portatil: para
+//!                                    qualquer x86-64, não só esta máquina)
 //!   nyx ir    arquivo.nyx            mostra o LLVM IR gerado
 //!   nyx tokens arquivo.nyx           mostra os tokens (para conferir o lexer em Nyx)
 //!   nyx ast    arquivo.nyx           mostra a árvore (para conferir o parser em Nyx)
@@ -25,7 +26,7 @@ const RUNTIME_C: &str = include_str!("../runtime/nyx_rt.c");
 
 fn usage() -> ! {
     eprintln!(
-        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx> [argumentos...]\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>\n  nyx tokens <arquivo.nyx>\n  nyx ast    <arquivo.nyx>"
+        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx> [argumentos...]\n  nyx build <arquivo.nyx> [-o saida] [--portatil]\n  nyx ir    <arquivo.nyx>\n  nyx tokens <arquivo.nyx>\n  nyx ast    <arquivo.nyx>"
     );
     exit(2);
 }
@@ -144,7 +145,13 @@ fn escape(s: &str) -> String {
 /// iguais, como (n - 1) - 2 e (n - 2) - 1, que viram n - 3); na segunda, ele
 /// usa isso para juntar chamadas repetidas a funções puras. Em fib(40), isso
 /// é a diferença entre ~25 ms e ~300 ms.
-fn link(ir: &str, out: &Path) {
+///
+/// `nativo`: usa todas as instruções do processador desta máquina (AVX2,
+/// AVX-512...), como `-march=native`. O `nyx run` sempre usa, porque o
+/// programa roda onde foi compilado. O `nyx build` também, a não ser com
+/// `--portatil`, para o executável rodar em qualquer x86-64.
+fn link(ir: &str, out: &Path, nativo: bool) {
+    let cpu: &[&str] = if nativo { &["-march=native"] } else { &[] };
     let dir = std::env::temp_dir().join(format!("nyx-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("não consegui criar a pasta temporária");
     let ll = dir.join("program.ll");
@@ -153,7 +160,9 @@ fn link(ir: &str, out: &Path) {
     std::fs::write(&rt, RUNTIME_C).expect("não consegui gravar o runtime");
     let bc = dir.join("program.bc");
     let first = Command::new("clang")
-        .args(["-O2", "-Wno-override-module", "-c", "-emit-llvm", "-o"])
+        .args(["-O2", "-Wno-override-module", "-c", "-emit-llvm"])
+        .args(cpu)
+        .arg("-o")
         .arg(&bc)
         .arg(&ll)
         .status();
@@ -172,6 +181,7 @@ fn link(ir: &str, out: &Path) {
     }
     let mut cmd = Command::new("clang");
     cmd.args(["-O2", "-Wno-override-module"]);
+    cmd.args(cpu);
     // Proteções do executável (valem para o runtime em C; o código gerado
     // pela Nyx já confere índices, contas e memória por conta própria):
     // - stack-protector: detecta escrita além do fim de um vetor na pilha;
@@ -242,12 +252,12 @@ fn main() {
                 None => PathBuf::from(Path::new(file).file_stem().unwrap_or_default()),
             };
             let ir = compile_to_ir(file);
-            link(&ir, &out);
+            link(&ir, &out, !args.iter().any(|a| a == "--portatil"));
         }
         "run" => {
             let ir = compile_to_ir(file);
             let exe = std::env::temp_dir().join(format!("nyx-run-{}", std::process::id()));
-            link(&ir, &exe);
+            link(&ir, &exe, true);
             // o que vem depois do arquivo vai para o programa: args()
             let status = Command::new(&exe).args(&args[2..]).status();
             let _ = std::fs::remove_file(&exe);

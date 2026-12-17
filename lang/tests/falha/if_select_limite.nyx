@@ -1,0 +1,7 @@
+alto = 3074457345618258603
+x = 0
+if alto > 0:
+    x = 3 * alto + 1
+else:
+    x = alto / 2
+print(x)

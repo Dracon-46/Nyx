@@ -32,7 +32,6 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
         pure: crate::pure::pure_functions(checked),
         rapido: None,
         divisao_exata: None,
-        mascara: None,
     };
     let mut body = String::new();
     for f in &checked.fns {
@@ -139,6 +138,7 @@ const TBAA: &str = "
 !9003 = !{!9012, !9012, i64 0}
 !9004 = !{!9013, !9013, i64 0}
 !9005 = !{!9014, !9014, i64 0}
+!9100 = !{}
 ";
 
 const RUNTIME_DECLS: &str = "
@@ -817,23 +817,86 @@ fn conta_sem_parar(
     }
 }
 
-/// Valor de uma conta de `conta_sem_parar` com todas as variáveis valendo 0,
-/// ou None se ela estoura assim (ex.: 9223372036854775807 + 1).
-fn conta_com_zero(e: &Expr) -> Option<i64> {
-    match &e.kind {
-        ExprKind::Int(k) => Some(*k),
-        ExprKind::Var(_) => Some(0),
-        ExprKind::Unary(UnOp::Neg, x) => conta_com_zero(x)?.checked_neg(),
-        ExprKind::Binary(op, l, r) => {
-            let (a, b) = (conta_com_zero(l)?, conta_com_zero(r)?);
-            match op {
-                BinOp::Add => a.checked_add(b),
-                BinOp::Sub => a.checked_sub(b),
-                BinOp::Mul => a.checked_mul(b),
-                BinOp::Div => a.checked_div(b),
-                BinOp::Rem => a.checked_rem(b),
-                _ => None,
+/// Uma conta com no máximo uma variável int e números fixos, escrita como
+/// a * var + b, e a faixa [lo, hi] de valores da variável em que nenhum
+/// pedaço da conta estoura.
+struct Afim {
+    var: Option<String>,
+    a: i128,
+    b: i128,
+    lo: i128,
+    hi: i128,
+}
+
+fn afim(e: &Expr) -> Option<Afim> {
+    let (min, max) = (i64::MIN as i128, i64::MAX as i128);
+    // floor(p / q) e ceil(p / q), para q != 0
+    let piso = |p: i128, q: i128| {
+        if q > 0 {
+            p.div_euclid(q)
+        } else {
+            (-p).div_euclid(-q)
+        }
+    };
+    let teto = |p: i128, q: i128| -piso(-p, q);
+    // o resultado a * x + b tem que caber nos 64 bits: aperta a faixa de x
+    let cabe = |f: Afim| -> Option<Afim> {
+        if f.a.abs() > (1 << 64) || f.b.abs() > (1 << 100) {
+            return None;
+        }
+        let (lo, hi) = match f.a {
+            0 => {
+                return (min..=max).contains(&f.b).then_some(f);
             }
+            a if a > 0 => (teto(min - f.b, a), piso(max - f.b, a)),
+            a => (teto(max - f.b, a), piso(min - f.b, a)),
+        };
+        Some(Afim {
+            lo: f.lo.max(lo),
+            hi: f.hi.min(hi),
+            ..f
+        })
+    };
+    let junta = |x: Option<String>, y: Option<String>| match (x, y) {
+        (Some(p), Some(q)) if p != q => Err(()),
+        (p, q) => Ok(p.or(q)),
+    };
+    match &e.kind {
+        ExprKind::Int(k) => Some(Afim {
+            var: None,
+            a: 0,
+            b: *k as i128,
+            lo: min,
+            hi: max,
+        }),
+        ExprKind::Var(n) => Some(Afim {
+            var: Some(n.clone()),
+            a: 1,
+            b: 0,
+            lo: min,
+            hi: max,
+        }),
+        ExprKind::Unary(UnOp::Neg, x) => {
+            let f = afim(x)?;
+            cabe(Afim {
+                a: -f.a,
+                b: -f.b,
+                ..f
+            })
+        }
+        ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r) => {
+            let (f, g) = (afim(l)?, afim(r)?);
+            let var = junta(f.var, g.var).ok()?;
+            let (lo, hi) = (f.lo.max(g.lo), f.hi.min(g.hi));
+            let (a, b) = match op {
+                BinOp::Add => (f.a + g.a, f.b + g.b),
+                BinOp::Sub => (f.a - g.a, f.b - g.b),
+                // só número fixo vezes conta (x * x não é desta forma)
+                _ if f.a == 0 => (g.a * f.b, g.b * f.b),
+                _ if g.a == 0 => (f.a * g.b, f.b * g.b),
+                _ => return None,
+            };
+            cabe(Afim { var, a, b, lo, hi })
         }
         _ => None,
     }
@@ -886,9 +949,6 @@ struct Gen<'a> {
     /// Enquanto calcula o lado `sim` de um `if x % k == 0` que virou select:
     /// (x, k). Ali x / k é exata.
     divisao_exata: Option<(String, i64)>,
-    /// Enquanto calcula o aviso de estouro de um lado de if_select: o i1
-    /// que diz se esse lado foi escolhido. Fora dele, as variáveis valem 0.
-    mascara: Option<String>,
 }
 
 /// O que vale dentro da cópia rápida de um laço.
@@ -1777,6 +1837,35 @@ impl<'a> Gen<'a> {
     /// Calcula uma conta de rapido::invariante sem parar o programa se ela
     /// estourar: devolve o valor e um i1 que é falso se estourou.
     fn expr_seguro(&mut self, e: &Expr) -> (String, String) {
+        // Conta com uma variável só e números fixos (3 * x + 1): ela cabe
+        // nos 64 bits exatamente quando x fica numa faixa que dá para
+        // calcular agora. Uma comparação só, em vez de uma por conta.
+        if !matches!(e.kind, ExprKind::Int(_) | ExprKind::Var(_))
+            && let Some(Afim {
+                var: Some(n),
+                lo,
+                hi,
+                ..
+            }) = afim(e)
+        {
+            let (v, _) = self.conta_sem_aviso(e);
+            let slot = self.vars[&n].0.clone();
+            let (x, d, ok) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
+            self.emit(&format!("{} = load i64, ptr {}", x, slot));
+            self.emit(&format!("{} = sub i64 {}, {}", d, x, lo));
+            self.emit(&format!(
+                "{} = icmp ule i64 {}, {}",
+                ok,
+                d,
+                (hi - lo) as u64
+            ));
+            return (v, ok);
+        }
+        self.conta_sem_aviso(e)
+    }
+
+    /// O mesmo que expr_seguro, conta por conta (o aviso de cada uma junto).
+    fn conta_sem_aviso(&mut self, e: &Expr) -> (String, String) {
         match &e.kind {
             ExprKind::Int(k) => (k.to_string(), "true".into()),
             ExprKind::Var(n) => {
@@ -1785,11 +1874,6 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("{} = load i64, ptr {}", t, slot));
                 // aviso de estouro de um lado de if que pode não ter sido
                 // escolhido: ali a variável vale 0 (veja if_select)
-                if let Some(m) = self.mascara.clone() {
-                    let z = self.new_tmp();
-                    self.emit(&format!("{} = select i1 {}, i64 {}, i64 0", z, m, t));
-                    return (z, "true".into());
-                }
                 (t, "true".into())
             }
             ExprKind::Unary(UnOp::Neg, x) => {
@@ -1901,9 +1985,6 @@ impl<'a> Gen<'a> {
         if !ok(sim) || !nao.is_none_or(ok) {
             return None;
         }
-        if conta_com_zero(sim).is_none() || nao.is_some_and(|e| conta_com_zero(e).is_none()) {
-            return None;
-        }
         Some((nome.clone(), sim, nao))
     }
 
@@ -1917,26 +1998,12 @@ impl<'a> Gen<'a> {
         {
             self.divisao_exata = Some((n.clone(), *k));
         }
-        let (v1, _) = self.expr_seguro(sim);
-        // O aviso de estouro de cada lado é calculado com as variáveis
-        // valendo 0 quando o lado não foi escolhido. Com 0 a conta não
-        // estoura (if_simples confere), então o aviso só acende no lado
-        // escolhido, e os dois podem ser juntados sem desvio: um desvio pelo
-        // lado escolhido erraria metade das vezes no processador.
-        self.mascara = Some(c.op.clone());
-        let (_, ok1) = self.expr_seguro(sim);
+        let (v1, ok1) = self.expr_seguro(sim);
         self.divisao_exata = None;
         let slot = self.vars[nome].0.clone();
         let (v2, ok2, l2) = match nao {
             Some(e) => {
-                let (v, _) = {
-                    self.mascara = None;
-                    self.expr_seguro(e)
-                };
-                let nc = self.new_tmp();
-                self.emit(&format!("{} = xor i1 {}, true", nc, c.op));
-                self.mascara = Some(nc);
-                let (_, ok) = self.expr_seguro(e);
+                let (v, ok) = self.expr_seguro(e);
                 (v, ok, e.line)
             }
             None => {
@@ -1945,16 +2012,25 @@ impl<'a> Gen<'a> {
                 (t, "true".to_string(), sim.line)
             }
         };
-        self.mascara = None;
         let (v, ok) = (self.new_tmp(), self.new_tmp());
         self.emit(&format!(
             "{} = select i1 {}, i64 {}, i64 {}",
             v, c.op, v1, v2
         ));
-        self.emit(&format!("{} = and i1 {}, {}", ok, ok1, ok2));
+        self.emit(&format!(
+            "{} = select i1 {}, i1 {}, i1 {}",
+            ok, c.op, ok1, ok2
+        ));
         if !(ok1 == "true" && ok2 == "true") {
             let (bom, ruim) = (self.new_label("if_ok"), self.new_label("if_estouro"));
-            self.terminate(&format!("br i1 {}, label %{}, label %{}", ok, bom, ruim));
+            // !unpredictable: o LLVM não parte este desvio em dois (um deles
+            // pelo lado escolhido do if, que o processador erraria metade
+            // das vezes); fica um desvio só, pelo estouro, que quase nunca
+            // acontece.
+            self.terminate(&format!(
+                "br i1 {}, label %{}, label %{}, !unpredictable !9100",
+                ok, bom, ruim
+            ));
             self.start_block(&ruim);
             let linha = self.new_tmp();
             self.emit(&format!(
