@@ -27,5 +27,12 @@ for f in tests/falha/*.nyx; do
     if [ "$got" == "$(cat "${f%.nyx}.erro")" ]; then pass=$((pass+1)); else
         fail=$((fail+1)); echo "MENSAGEM ERRADA: $f"; echo "$got"; fi
 done
+# testes do runtime em C, que mexem em coisas que um programa Nyx não alcança
+for f in tests/runtime/*.c; do
+    exe=$(mktemp -u).exe
+    if clang -O2 -w -o "$exe" "$f" $( [ "$(uname -s)" = Linux ] && echo -lm ) && "$exe" > /dev/null; then
+        pass=$((pass+1)); else fail=$((fail+1)); echo "FALHOU: $f"; "$exe"; fi
+    rm -f "$exe"
+done
 echo "$pass passaram, $fail falharam"
 [ $fail -eq 0 ]

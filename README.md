@@ -48,7 +48,7 @@ algoritmo (Windows, clang 23, menor tempo de 5 execuções, em ms, contando
 | Programa    | O que mede                          | C -O2 | C native | Nyx     |
 |-------------|-------------------------------------|------:|---------:|--------:|
 | `fib`       | recursão (`fib(40)`)                |   534 |      534 | **251** |
-| `arvores`   | alocar árvores binárias             |   360 |      368 | **295** |
+| `arvores`   | alocar árvores binárias             |   360 |      368 | **264** |
 | `crivo`     | crivo de Eratóstenes (50 milhões)   |   573 |      570 | **560** |
 | `laco`      | laço com conta simples              |   338 |      301 |     303 |
 | `mandel`    | Mandelbrot (float)                  |   466 |      357 |     360 |
@@ -58,12 +58,14 @@ algoritmo (Windows, clang 23, menor tempo de 5 execuções, em ms, contando
 | `fannkuch`  | permutações em listas pequenas      |   402 |      418 |     425 |
 | `collatz`   | desvios difíceis de prever          |   663 |      661 |     761 |
 | `quicksort` | ordenar 3 milhões de ints           |   465 |      452 |     549 |
-| `dict_int`  | dicionário com chaves int           |   303 |      304 |     429 |
-| `palavras`  | dicionário com chaves de texto      |   257 |      255 |     707 |
+| `dict_int`  | dicionário com chaves int           |   303 |      304 |     362 |
+| `palavras`  | dicionário com chaves de texto      |   257 |      255 |     352 |
 
 Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
-que falta. Nos dicionários, a Nyx usa SipHash (que impede ataques de colisão)
-e o C do teste usa um hash simples sem essa proteção.
+que falta. Os dicionários da Nyx usam um hash com chave secreta sorteada a
+cada execução e passam para o SipHash se uma busca for longe demais; assim
+ninguém consegue escolher chaves que colidem (ataque HashDoS). O C do teste
+usa um hash simples, sem essa proteção.
 Em `arvores`, a vantagem ainda não é justa: a Nyx não devolve memória
 (falta o gerenciamento de memória), e o C libera cada árvore depois de usar.
 
