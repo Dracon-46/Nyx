@@ -2,7 +2,8 @@
 //!
 //! Precedência, da mais fraca para a mais forte:
 //!   or < and < not < comparação < | < ^ < & < << >> < + - < * / // /// %
-//!   < - ~ (unários) < ** < [ ] (índice e pedaço) < chamada/primário
+//!   < - ~ (unários) < ** < [ ] e . (índice, pedaço, campo, método)
+//!   < chamada/primário
 
 use crate::ast::*;
 use crate::error::CompileError;
@@ -93,11 +94,14 @@ impl Parser {
     // ---------- programa e funções ----------
 
     fn program(&mut self) -> PResult<Program> {
+        let mut structs = Vec::new();
         let mut fns = Vec::new();
         let mut main = Vec::new();
         self.skip_separators();
         while !self.check(&Tok::Eof) {
-            if self.check(&Tok::Func) {
+            if self.check(&Tok::Struct) {
+                structs.push(self.struct_def()?);
+            } else if self.check(&Tok::Func) {
                 fns.push(self.fn_def()?);
             } else if self.check(&Tok::Indent) {
                 return Err(self.err_here("indentação inesperada"));
@@ -107,6 +111,7 @@ impl Parser {
             self.skip_separators();
         }
         Ok(Program {
+            structs,
             fns,
             main,
             expr_count: self.next_id,
@@ -150,6 +155,42 @@ impl Parser {
         })
     }
 
+    /// struct Nome: e um campo por linha (`x: int`). Também aceita chaves:
+    /// struct Ponto { x: int; y: int }
+    fn struct_def(&mut self) -> PResult<StructDef> {
+        let start = self.advance(); // struct
+        let name = self.ident("o nome da struct")?;
+        let close = if self.eat(&Tok::Colon) {
+            self.expect(&Tok::Newline, "uma quebra de linha depois de ':'")?;
+            self.expect(&Tok::Indent, "os campos da struct, indentados")?;
+            Tok::Dedent
+        } else if self.eat(&Tok::LBrace) {
+            Tok::RBrace
+        } else {
+            return Err(self.err_here("esperava ':' ou '{' depois do nome da struct"));
+        };
+        let mut fields = Vec::new();
+        self.skip_separators();
+        while !self.check(&close) {
+            if self.check(&Tok::Eof) {
+                return Err(self.err_here("a struct não foi fechada"));
+            }
+            let field = self.ident("o nome de um campo (ex.: x: int)")?;
+            self.expect(&Tok::Colon, "':' e o tipo do campo (ex.: x: int)")?;
+            let ty = self.type_name()?;
+            fields.push((field, ty));
+            self.end_of_stmt()?;
+            self.skip_separators();
+        }
+        self.advance(); // fim do bloco ou }
+        Ok(StructDef {
+            name,
+            fields,
+            line: start.line,
+            col: start.col,
+        })
+    }
+
     fn ident(&mut self, what: &str) -> PResult<String> {
         match self.peek().clone() {
             Tok::Ident(s) => {
@@ -163,7 +204,6 @@ impl Parser {
     }
 
     fn type_name(&mut self) -> PResult<Type> {
-        let (l, c) = self.here();
         let name = self.ident("um tipo")?;
         match name.as_str() {
             "int" => Ok(Type::I64),
@@ -180,11 +220,8 @@ impl Parser {
                 self.expect(&Tok::RBracket, "']'")?;
                 Ok(Type::list_of(elem))
             }
-            _ => Err(CompileError::new(
-                l,
-                c,
-                format!("tipo desconhecido '{}'", name),
-            )),
+            // outro nome: uma struct; o verificador confere se ela existe
+            _ => Ok(Type::Struct(name)),
         }
     }
 
@@ -210,9 +247,9 @@ impl Parser {
                 if self.check(&Tok::Eof) {
                     return Err(self.err_here("esperava '}'"));
                 }
-                if self.check(&Tok::Func) {
+                if matches!(self.peek(), Tok::Func | Tok::Struct) {
                     return Err(self.err_here(
-                        "funções só podem ser definidas no nível de fora, não dentro de blocos",
+                        "funções e structs só podem ser definidas no nível de fora, não dentro de blocos",
                     ));
                 }
                 body.push(self.stmt()?);
@@ -248,9 +285,9 @@ impl Parser {
     fn stmt(&mut self) -> PResult<Stmt> {
         let (line, col) = self.here();
         let kind = match self.peek().clone() {
-            Tok::Func => {
+            Tok::Func | Tok::Struct => {
                 return Err(self.err_here(
-                    "funções só podem ser definidas no nível de fora, não dentro de blocos",
+                    "funções e structs só podem ser definidas no nível de fora, não dentro de blocos",
                 ));
             }
             Tok::Return => {
@@ -313,7 +350,7 @@ impl Parser {
             }
             _ => {
                 let e = self.expr()?;
-                // lista[i] = valor  ou  lista[i] += valor
+                // lista[i] = valor, ponto.x = valor (ou com +=, -=...)
                 let op = if self.check(&Tok::Assign) {
                     Some(None)
                 } else {
@@ -330,9 +367,19 @@ impl Parser {
                             value,
                         }
                     }
+                    (Some(op), ExprKind::Field(target, field)) => {
+                        self.advance();
+                        let value = self.expr()?;
+                        StmtKind::FieldAssign {
+                            target: *target,
+                            field,
+                            op,
+                            value,
+                        }
+                    }
                     (Some(_), _) => {
                         return Err(self.err_here(
-                            "só dá para atribuir a uma variável (x = 1) ou a um item de lista (l[0] = 1)",
+                            "só dá para atribuir a uma variável (x = 1), a um item de lista (l[0] = 1) ou a um campo (p.x = 1)",
                         ));
                     }
                     (None, kind) => StmtKind::Expr(Expr { kind, ..e }),
@@ -579,14 +626,18 @@ impl Parser {
     }
 
     /// Depois de um valor: colchetes (texto[i], texto[a:b], texto[:b], texto[a:])
-    /// e métodos (lista.append(x)). Podem se repetir: m[0][1], texto[1:][0].
+    /// campos (ponto.x) e métodos (lista.append(x)). Podem se repetir:
+    /// m[0][1], texto[1:][0], linha.pontos[0].x.
     fn postfix_expr(&mut self) -> PResult<Expr> {
         let mut value = self.primary()?;
         loop {
             if self.check(&Tok::Dot) {
                 let t = self.advance(); // .
-                let method = self.ident("o nome do método depois de '.'")?;
-                self.expect(&Tok::LParen, "'(' depois do nome do método")?;
+                let member = self.ident("o nome de um campo ou método depois de '.'")?;
+                if !self.eat(&Tok::LParen) {
+                    value = self.mk(ExprKind::Field(Box::new(value), member), t.line, t.col);
+                    continue;
+                }
                 let mut args = Vec::new();
                 while !self.check(&Tok::RParen) {
                     args.push(self.expr()?);
@@ -596,7 +647,7 @@ impl Parser {
                 }
                 self.expect(&Tok::RParen, "')'")?;
                 value = self.mk(
-                    ExprKind::Method(Box::new(value), method, args),
+                    ExprKind::Method(Box::new(value), member, args),
                     t.line,
                     t.col,
                 );
@@ -703,6 +754,7 @@ fn describe(t: &Tok) -> String {
 fn symbol_text(t: &Tok) -> &'static str {
     match t {
         Tok::Func => "func",
+        Tok::Struct => "struct",
         Tok::Return => "return",
         Tok::If => "if",
         Tok::Elif => "elif",

@@ -39,6 +39,8 @@ pub struct Checked {
     /// Para cada chamada a uma função do usuário (pelo id da expressão), o
     /// nome da função concreta chamada: "dobro" ou "soma<int,int>".
     pub call_targets: HashMap<usize, String>,
+    /// As structs do programa, na ordem em que foram escritas.
+    pub structs: Vec<StructDef>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,6 +74,8 @@ struct Checker<'a> {
     locals: HashMap<String, Vec<(String, Type)>>,
     call_targets: HashMap<usize, String>,
     ctx: Vec<FnCtx>,
+    /// nome da struct -> posição em prog.structs
+    structs: HashMap<String, usize>,
 }
 
 fn is_generic(f: &FnDef) -> bool {
@@ -80,7 +84,45 @@ fn is_generic(f: &FnDef) -> bool {
 
 const BUILTINS: [&str; 7] = ["print", "int", "float", "len", "str", "ord", "chr"];
 
+/// Nomes que uma struct não pode ter: os tipos que já existem.
+const TYPE_NAMES: [&str; 5] = ["int", "float", "bool", "str", "list"];
+
 pub fn check(prog: &Program) -> Result<Checked, CompileError> {
+    let mut structs = HashMap::new();
+    for (i, s) in prog.structs.iter().enumerate() {
+        let err = |msg: String| Err(CompileError::new(s.line, s.col, msg));
+        if TYPE_NAMES.contains(&s.name.as_str()) || BUILTINS.contains(&s.name.as_str()) {
+            return err(format!("'{}' já é um nome da linguagem", s.name));
+        }
+        if structs.insert(s.name.clone(), i).is_some() {
+            return err(format!("a struct '{}' foi definida duas vezes", s.name));
+        }
+        let mut seen = Vec::new();
+        for (f, _) in &s.fields {
+            if seen.contains(&f) {
+                return err(format!("o campo '{}' aparece repetido em '{}'", f, s.name));
+            }
+            seen.push(f);
+        }
+    }
+    // Todo tipo escrito precisa existir: campos, parâmetros e retornos.
+    for s in &prog.structs {
+        for (_, t) in &s.fields {
+            known_type(t, &structs, s.line, s.col)?;
+        }
+    }
+    for f in &prog.fns {
+        for t in f.params.iter().filter_map(|p| p.1.as_ref()).chain(&f.ret) {
+            known_type(t, &structs, f.line, f.col)?;
+        }
+        if structs.contains_key(&f.name) {
+            return Err(CompileError::new(
+                f.line,
+                f.col,
+                format!("já existe uma struct chamada '{}'", f.name),
+            ));
+        }
+    }
     let mut index = HashMap::new();
     for (i, f) in prog.fns.iter().enumerate() {
         if BUILTINS.contains(&f.name.as_str()) {
@@ -121,6 +163,7 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
         locals: HashMap::new(),
         call_targets: HashMap::new(),
         ctx: Vec::new(),
+        structs,
     };
     // Funções com todos os tipos escritos são verificadas mesmo que ninguém
     // as chame. As genéricas só viram cópias quando são chamadas.
@@ -170,7 +213,26 @@ pub fn check(prog: &Program) -> Result<Checked, CompileError> {
         locals: c.locals,
         fns,
         call_targets: c.call_targets,
+        structs: prog.structs.clone(),
     })
+}
+
+/// Confere se o tipo escrito existe (as structs são as do programa).
+fn known_type(
+    t: &Type,
+    structs: &HashMap<String, usize>,
+    line: usize,
+    col: usize,
+) -> Result<(), CompileError> {
+    match t {
+        Type::List(e) => known_type(e, structs, line, col),
+        Type::Struct(name) if !structs.contains_key(name) => Err(CompileError::new(
+            line,
+            col,
+            format!("tipo desconhecido '{}'", name),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Tipo de um parâmetro de função concreta (sempre existe nelas).
@@ -287,6 +349,9 @@ impl<'a> Checker<'a> {
     fn stmt(&mut self, s: &Stmt) -> Result<(), CompileError> {
         match &s.kind {
             StmtKind::Assign { name, ty, value } => {
+                if let Some(t) = ty {
+                    known_type(t, &self.structs, s.line, s.col)?;
+                }
                 let existing = self.ctx().vars.get(name).cloned();
                 // [] sozinho não diz o tipo: vem do declarado ou da variável
                 let hint = ty.clone().or(existing.clone());
@@ -342,6 +407,16 @@ impl<'a> Checker<'a> {
                 op,
                 value,
             } => self.index_assign(target, index, *op, value)?,
+            StmtKind::FieldAssign {
+                target,
+                field,
+                op,
+                value,
+            } => {
+                let t = self.field_type(target, field, s.line, s.col)?;
+                let what = format!("o campo '{}' é {}", field, t);
+                self.assign_value(&t, &what, *op, value)?;
+            }
             StmtKind::If {
                 branches,
                 else_body,
@@ -491,6 +566,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::List(items) => self.list(e, items, hint)?,
             ExprKind::Method(obj, name, args) => self.method(e, obj, name, args)?,
+            ExprKind::Field(obj, field) => self.field_type(obj, field, e.line, e.col)?,
         })
     }
 
@@ -603,21 +679,53 @@ impl<'a> Checker<'a> {
             }
         };
         self.expect_type(index, Type::I64, "o índice")?;
-        let vt = self.expr_with(value, Some(&elem))?;
+        self.assign_value(&elem, &format!("a lista é {}", tt), op, value)
+    }
+
+    /// O valor guardado num lugar do tipo `want` (item de lista ou campo).
+    /// `what` começa a mensagem de erro: "a lista é list[int]".
+    fn assign_value(
+        &mut self,
+        want: &Type,
+        what: &str,
+        op: Option<BinOp>,
+        value: &Expr,
+    ) -> Result<(), CompileError> {
+        let vt = self.expr_with(value, Some(want))?;
         // l[i] += v vale o mesmo que l[i] = l[i] + v
         let result = match op {
-            Some(op) => binary_type(op, elem.clone(), vt)
+            Some(op) => binary_type(op, want.clone(), vt)
                 .map_err(|m| CompileError::new(value.line, value.col, m))?,
             None => vt,
         };
-        if result != elem {
+        if result != *want {
             return Err(CompileError::new(
                 value.line,
                 value.col,
-                format!("a lista é {}, mas este valor é {}", tt, result),
+                format!("{}, mas este valor é {}", what, result),
             ));
         }
         Ok(())
+    }
+
+    /// Tipo de `valor.campo`.
+    fn field_type(
+        &mut self,
+        obj: &Expr,
+        field: &str,
+        line: usize,
+        col: usize,
+    ) -> Result<Type, CompileError> {
+        let t = self.expr(obj)?;
+        let err = |msg: String| Err(CompileError::new(line, col, msg));
+        let Type::Struct(name) = &t else {
+            return err(format!("o tipo {} não tem campos", t));
+        };
+        let def = &self.prog.structs[self.structs[name]];
+        match def.fields.iter().find(|(f, _)| f == field) {
+            Some((_, ft)) => Ok(ft.clone()),
+            None => err(format!("'{}' não tem o campo '{}'", name, field)),
+        }
     }
 
     fn call(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Result<Type, CompileError> {
@@ -666,6 +774,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(result)
             }
+            _ if self.structs.contains_key(name) => self.construct(e, name, args),
             _ => {
                 let i = match self.index.get(name) {
                     Some(i) => *i,
@@ -717,6 +826,40 @@ impl<'a> Checker<'a> {
                 self.check_fn(target)
             }
         }
+    }
+
+    /// Ponto(1, 2): um argumento por campo, na ordem dos campos.
+    fn construct(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Result<Type, CompileError> {
+        let prog = self.prog;
+        let def = &prog.structs[self.structs[name]];
+        if args.len() != def.fields.len() {
+            let names: Vec<&str> = def.fields.iter().map(|(f, _)| f.as_str()).collect();
+            return Err(CompileError::new(
+                e.line,
+                e.col,
+                format!(
+                    "'{}' tem {} campo(s) ({}), mas recebeu {} valor(es)",
+                    name,
+                    def.fields.len(),
+                    names.join(", "),
+                    args.len()
+                ),
+            ));
+        }
+        for (a, (field, ft)) in args.iter().zip(&def.fields) {
+            let t = self.expr_with(a, Some(ft))?;
+            if t != *ft {
+                return Err(CompileError::new(
+                    a.line,
+                    a.col,
+                    format!(
+                        "o campo '{}' de '{}' é {}, mas este valor é {}",
+                        field, name, ft, t
+                    ),
+                ));
+            }
+        }
+        Ok(Type::Struct(name.to_string()))
     }
 }
 
@@ -798,6 +941,10 @@ fn renumber_stmt(s: &mut Stmt, next: &mut usize) {
             renumber_expr(index, next);
             renumber_expr(value, next);
         }
+        StmtKind::FieldAssign { target, value, .. } => {
+            renumber_expr(target, next);
+            renumber_expr(value, next);
+        }
         StmtKind::If {
             branches,
             else_body,
@@ -823,7 +970,7 @@ fn renumber_expr(e: &mut Expr, next: &mut usize) {
     e.id = *next;
     *next += 1;
     match &mut e.kind {
-        ExprKind::Unary(_, x) => renumber_expr(x, next),
+        ExprKind::Unary(_, x) | ExprKind::Field(x, _) => renumber_expr(x, next),
         ExprKind::Binary(_, l, r) => {
             renumber_expr(l, next);
             renumber_expr(r, next);

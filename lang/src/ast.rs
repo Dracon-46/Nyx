@@ -14,6 +14,8 @@ pub enum Type {
     /// list[T]. O Box guarda o tipo dos elementos em outro lugar da memória:
     /// sem ele, um tipo que contém um tipo teria tamanho infinito.
     List(Box<Type>),
+    /// Uma struct do programa, pelo nome: `Ponto`.
+    Struct(String),
 }
 
 impl Type {
@@ -39,6 +41,7 @@ impl fmt::Display for Type {
             Type::Str => write!(f, "str"),
             Type::Unit => write!(f, "()"),
             Type::List(e) => write!(f, "list[{}]", e),
+            Type::Struct(name) => write!(f, "{}", name),
         }
     }
 }
@@ -93,6 +96,8 @@ pub enum ExprKind {
     List(Vec<Expr>),
     /// valor.metodo(argumentos), ex.: lista.append(x)
     Method(Box<Expr>, String, Vec<Expr>),
+    /// valor.campo, ex.: ponto.x
+    Field(Box<Expr>, String),
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +120,13 @@ pub enum StmtKind {
     IndexAssign {
         target: Expr,
         index: Expr,
+        op: Option<BinOp>,
+        value: Expr,
+    },
+    /// ponto.x = valor, ou ponto.x += valor
+    FieldAssign {
+        target: Expr,
+        field: String,
         op: Option<BinOp>,
         value: Expr,
     },
@@ -150,8 +162,20 @@ pub struct FnDef {
     pub col: usize,
 }
 
+/// struct Ponto:
+///     x: int
+///     y: int
+#[derive(Debug, Clone)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<(String, Type)>,
+    pub line: usize,
+    pub col: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub structs: Vec<StructDef>,
     pub fns: Vec<FnDef>,
     pub main: Vec<Stmt>,
     pub expr_count: usize,

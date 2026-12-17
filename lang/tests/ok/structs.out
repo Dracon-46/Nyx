@@ -1,0 +1,14 @@
+Ponto(x=1, y=2)
+1 2
+Ponto(x=10, y=7)
+Pessoa(nome='Ana', idade=30, altura=1.65, ativa=true)
+Ana Souza 31
+99
+Linha(nome='diagonal', pontos=[Ponto(x=0, y=0), Ponto(x=1, y=2), Ponto(x=2, y=4)])
+3 4
+Ponto(x=-1, y=0)
+10
+No(valor=1, filhos=[No(valor=2, filhos=[]), No(valor=3, filhos=[No(valor=4, filhos=[])])])
+Ponto(x=2, y=3)
+valor: Ponto(x=7, y=8)
+valor: 3

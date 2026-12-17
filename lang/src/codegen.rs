@@ -46,6 +46,16 @@ pub fn generate(prog: &Program, checked: &Checked) -> String {
         );
     }
     ir.push_str(RUNTIME_DECLS);
+    // Cada struct vira um tipo do LLVM com os campos em ordem.
+    for s in &checked.structs {
+        let fields: Vec<&str> = s.fields.iter().map(|(_, t)| llty(t)).collect();
+        let _ = writeln!(
+            ir,
+            "{} = type {{ {} }}",
+            struct_ty(&s.name),
+            fields.join(", ")
+        );
+    }
     ir.push_str(HELPERS);
     ir.push_str(&g.printer_code);
     ir.push('\n');
@@ -318,7 +328,7 @@ fn llty(t: &Type) -> &'static str {
         Type::F64 => "double",
         Type::Bool => "i1",
         Type::Str => "%nyx.str",
-        Type::List(_) => "ptr",
+        Type::List(_) | Type::Struct(_) => "ptr",
         Type::Unit => "void",
     }
 }
@@ -329,7 +339,7 @@ fn zero(t: &Type) -> &'static str {
         Type::F64 => "0.0",
         Type::Bool => "false",
         Type::Str => "zeroinitializer",
-        Type::List(_) => "null",
+        Type::List(_) | Type::Struct(_) => "null",
         Type::Unit => "",
     }
 }
@@ -339,13 +349,18 @@ fn item_size(t: &Type) -> usize {
     match t {
         Type::Str => 16,
         Type::Bool => 1,
-        _ => 8, // int, float e listas (um endereço)
+        _ => 8, // int, float, listas e structs (um endereço)
     }
 }
 
 /// Nome da função que imprime uma lista deste tipo: "nyx_print<list[int]>".
 fn printer_symbol(t: &Type) -> String {
     format!("@\"nyx_print<{}>\"", t)
+}
+
+/// Tipo do LLVM com os campos da struct: %"struct.Ponto".
+fn struct_ty(name: &str) -> String {
+    format!("%\"struct.{}\"", name)
 }
 
 fn fn_symbol(name: &str) -> String {
@@ -377,6 +392,9 @@ fn stmt_calls(s: &Stmt, name: &str, targets: &Targets) -> bool {
         } => [target, index, value]
             .iter()
             .any(|x| expr_calls(x, name, targets)),
+        StmtKind::FieldAssign { target, value, .. } => {
+            expr_calls(target, name, targets) || expr_calls(value, name, targets)
+        }
         StmtKind::If {
             branches,
             else_body,
@@ -406,7 +424,7 @@ fn expr_calls(e: &Expr, name: &str, targets: &Targets) -> bool {
         ExprKind::Method(obj, _, args) => {
             expr_calls(obj, name, targets) || args.iter().any(|a| expr_calls(a, name, targets))
         }
-        ExprKind::Unary(_, x) => expr_calls(x, name, targets),
+        ExprKind::Unary(_, x) | ExprKind::Field(x, _) => expr_calls(x, name, targets),
         ExprKind::Binary(_, l, r) => expr_calls(l, name, targets) || expr_calls(r, name, targets),
         ExprKind::Index(v, i) => expr_calls(v, name, targets) || expr_calls(i, name, targets),
         ExprKind::Slice(v, a, b) => {
@@ -624,6 +642,12 @@ impl<'a> Gen<'a> {
                 op,
                 value,
             } => self.index_assign(target, index, *op, value, s.line),
+            StmtKind::FieldAssign {
+                target,
+                field,
+                op,
+                value,
+            } => self.field_assign(target, field, *op, value),
             StmtKind::If {
                 branches,
                 else_body,
@@ -774,7 +798,99 @@ impl<'a> Gen<'a> {
             }
             ExprKind::List(items) => self.list_literal(items, ty),
             ExprKind::Method(obj, name, args) => self.method(obj, name, args, ty, e.line),
+            ExprKind::Field(obj, field) => {
+                let s = self.expr(obj);
+                let slot = self.field_slot(&s, field);
+                let t = self.new_tmp();
+                self.emit(&format!("{} = load {}, ptr {}", t, llty(&ty), slot));
+                Val { op: t, ty }
+            }
         }
+    }
+
+    /// Posição e tipo do campo `field` da struct `name`.
+    fn field_info(&self, name: &str, field: &str) -> (usize, Type) {
+        let def = self
+            .checked
+            .structs
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap();
+        let k = def.fields.iter().position(|(f, _)| f == field).unwrap();
+        (k, def.fields[k].1.clone())
+    }
+
+    /// Endereço do campo `field` dentro da struct `s`.
+    fn field_slot(&mut self, s: &Val, field: &str) -> String {
+        let Type::Struct(name) = &s.ty else {
+            unreachable!("o verificador garante que é uma struct")
+        };
+        let (k, _) = self.field_info(name, field);
+        let p = self.new_tmp();
+        self.emit(&format!(
+            "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
+            p,
+            struct_ty(name),
+            s.op,
+            k
+        ));
+        p
+    }
+
+    /// Ponto(1, 2): pede memória do tamanho da struct e guarda cada campo.
+    fn construct(&mut self, name: &str, args: &[Expr], ty: Type) -> Val {
+        let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
+        // Tamanho da struct: o endereço do "item 1" de uma lista que começa
+        // no endereço 0. O LLVM troca isso pelo número na compilação.
+        let st = struct_ty(name);
+        let fim = self.new_tmp();
+        let tam = self.new_tmp();
+        let p = self.new_tmp();
+        self.emit(&format!("{} = getelementptr {}, ptr null, i32 1", fim, st));
+        self.emit(&format!("{} = ptrtoint ptr {} to i64", tam, fim));
+        self.emit(&format!("{} = call ptr @malloc(i64 {})", p, tam));
+        for (k, v) in vals.iter().enumerate() {
+            let f = self.new_tmp();
+            self.emit(&format!(
+                "{} = getelementptr {}, ptr {}, i32 0, i32 {}",
+                f, st, p, k
+            ));
+            self.emit(&format!("store {} {}, ptr {}", llty(&v.ty), v.op, f));
+        }
+        Val { op: p, ty }
+    }
+
+    /// ponto.x = valor e ponto.x op= valor, na mesma ordem do Python que
+    /// `index_assign`.
+    fn field_assign(&mut self, target: &Expr, field: &str, op: Option<BinOp>, value: &Expr) {
+        let v = match op {
+            None => self.expr(value),
+            Some(_) => Val {
+                op: String::new(),
+                ty: Type::Unit,
+            },
+        };
+        let s = self.expr(target);
+        let slot = self.field_slot(&s, field);
+        let Type::Struct(name) = &s.ty else {
+            unreachable!()
+        };
+        let (_, ft) = self.field_info(name, field);
+        let lt = llty(&ft);
+        let new = match op {
+            None => v,
+            Some(op) => {
+                let old = self.new_tmp();
+                self.emit(&format!("{} = load {}, ptr {}", old, lt, slot));
+                let old = Val {
+                    op: old,
+                    ty: ft.clone(),
+                };
+                let v = self.expr(value);
+                self.binary_vals(op, old, v, ft.clone())
+            }
+        };
+        self.emit(&format!("store {} {}, ptr {}", lt, new.op, slot));
     }
 
     /// Endereço do item `i` da lista `l`, cujos itens são do tipo `elem`.
@@ -903,7 +1019,7 @@ impl<'a> Gen<'a> {
                 };
                 self.emit(&format!("call void @{}(ptr {}, i64 {})", f, p, n));
             }
-            Type::List(_) => {
+            Type::List(_) | Type::Struct(_) => {
                 let f = self.printer(&v.ty);
                 self.emit(&format!("call void {}(ptr {})", f, v.op));
             }
@@ -913,15 +1029,14 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Função que imprime uma lista do tipo `t`, gerada na primeira vez que
-    /// esse tipo é impresso. Lista de listas chama a função do tipo de dentro.
+    /// Função que imprime uma lista ou struct do tipo `t`, gerada na primeira
+    /// vez que esse tipo é impresso. Uma lista de listas chama a função do tipo
+    /// de dentro; uma struct chama a de cada campo.
     fn printer(&mut self, t: &Type) -> String {
         let symbol = printer_symbol(t);
         if !self.printers.insert(t.clone()) {
             return symbol;
         }
-        let elem = t.elem().unwrap().clone();
-        let lt = llty(&elem);
         // Guarda o estado da função que está sendo gerada agora, monta esta
         // num `out` vazio e depois devolve tudo como estava.
         let saved = (
@@ -933,6 +1048,71 @@ impl<'a> Gen<'a> {
         self.tmp = 0;
         let _ = writeln!(self.out, "define internal void {}(ptr %l) {{", symbol);
         self.start_block("entry");
+        match t {
+            Type::Struct(name) => self.struct_printer_body(name),
+            _ => self.list_printer_body(t),
+        }
+        self.out.push_str("}\n\n");
+        let code = std::mem::replace(&mut self.out, saved.0);
+        self.printer_code.push_str(&code);
+        self.tmp = saved.1;
+        self.cur_block = saved.2;
+        self.terminated = saved.3;
+        symbol
+    }
+
+    /// Ponto(x=1, y=2), como as dataclasses do Python.
+    fn struct_printer_body(&mut self, name: &str) {
+        let def = self
+            .checked
+            .structs
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .clone();
+        for (k, (field, ft)) in def.fields.iter().enumerate() {
+            let before = if k == 0 {
+                format!("{}(", name)
+            } else {
+                ", ".to_string()
+            };
+            self.print_literal(&format!("{}{}=", before, field));
+            let p = self.new_tmp();
+            let v = self.new_tmp();
+            self.emit(&format!(
+                "{} = getelementptr {}, ptr %l, i32 0, i32 {}",
+                p,
+                struct_ty(name),
+                k
+            ));
+            self.emit(&format!("{} = load {}, ptr {}", v, llty(ft), p));
+            let v = Val {
+                op: v,
+                ty: ft.clone(),
+            };
+            self.print_value(&v, true);
+        }
+        if def.fields.is_empty() {
+            self.print_literal(&format!("{}(", name));
+        }
+        self.print_literal(")");
+        self.terminate("ret void");
+    }
+
+    /// Mostra um texto fixo, guardado junto com os textos do programa.
+    fn print_literal(&mut self, text: &str) {
+        self.strings.push(text.to_string());
+        self.emit(&format!(
+            "call void @nyx_print_str(ptr @.str.{}, i64 {})",
+            self.strings.len() - 1,
+            text.len()
+        ));
+    }
+
+    /// [1, 2, 3]: percorre os itens com vírgula entre eles.
+    fn list_printer_body(&mut self, t: &Type) {
+        let elem = t.elem().unwrap().clone();
+        let lt = llty(&elem);
         self.emit("call void @nyx_print_abre()");
         self.emit("%pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1");
         self.emit("%n = load i64, ptr %pn");
@@ -963,13 +1143,6 @@ impl<'a> Gen<'a> {
         self.start_block("fim");
         self.emit("call void @nyx_print_fecha()");
         self.terminate("ret void");
-        self.out.push_str("}\n\n");
-        let code = std::mem::replace(&mut self.out, saved.0);
-        self.printer_code.push_str(&code);
-        self.tmp = saved.1;
-        self.cur_block = saved.2;
-        self.terminated = saved.3;
-        symbol
     }
 
     fn binary(&mut self, op: BinOp, l: &Expr, r: &Expr, ty: Type) -> Val {
@@ -1235,6 +1408,9 @@ impl<'a> Gen<'a> {
             "int" | "float" | "len" | "str" | "ord" | "chr" => {
                 let v = self.expr(&args[0]);
                 self.builtin(name, v, ty, line)
+            }
+            _ if self.checked.structs.iter().any(|s| s.name == name) => {
+                self.construct(name, args, ty)
             }
             _ => {
                 let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();

@@ -1,0 +1,67 @@
+# Structs: tipos com campos nomeados.
+struct Ponto:
+    x: int
+    y: int
+
+struct Pessoa { nome: str; idade: int; altura: float; ativa: bool }
+
+p = Ponto(1, 2)
+print(p)
+print(p.x, p.y)
+p.x = 10
+p.y += 5
+print(p)
+
+ana = Pessoa("Ana", 30, 1.65, true)
+print(ana)
+ana.nome += " Souza"
+print(ana.nome, ana.idade + 1)
+
+# structs são compartilhadas, como as listas
+q = p
+q.x = 99
+print(p.x)
+
+# struct com lista e struct dentro de struct
+struct Linha:
+    nome: str
+    pontos: list[Ponto]
+
+l = Linha("diagonal", [])
+i = 0
+while i < 3:
+    l.pontos.append(Ponto(i, i * 2))
+    i += 1
+print(l)
+print(len(l.pontos), l.pontos[2].y)
+l.pontos[0].x = -1
+print(l.pontos[0])
+
+# struct que se refere a ela mesma (pela lista): uma árvore
+struct No:
+    valor: int
+    filhos: list[No]
+
+func soma(n: No) -> int:
+    total = n.valor
+    i = 0
+    while i < len(n.filhos):
+        total += soma(n.filhos[i])
+        i += 1
+    return total
+
+raiz = No(1, [No(2, []), No(3, [No(4, [])])])
+print(soma(raiz))
+print(raiz)
+
+# struct como parâmetro, retorno e em função genérica
+func meio(a: Ponto, b: Ponto) -> Ponto:
+    return Ponto((a.x + b.x) // 2, (a.y + b.y) // 2)
+
+print(meio(Ponto(0, 0), Ponto(4, 6)))
+
+func mostra(v):
+    print("valor:", v)
+
+mostra(Ponto(7, 8))
+mostra(3)
