@@ -1,0 +1,27 @@
+# Arquivos, argumentos, comandos e exit.
+print(args(), len(args()))
+
+caminho = "target/nyx_teste_arquivo.txt"
+write_file(caminho, "linha 1\nlinha 2\né acentuada\n")
+conteudo = read_file(caminho)
+print(len(conteudo))
+print(conteudo[0:7])
+print("acentuada" in conteudo)
+
+# caminho com acento
+write_file("target/teste_ação.txt", "ok")
+print(read_file("target/teste_ação.txt"))
+
+# o próprio programa: a primeira linha deste arquivo
+fonte = read_file("tests/ok/arquivos.nyx")
+i = 0
+while fonte[i] != "\n":
+    i += 1
+print(fonte[0:i])
+
+print("antes do comando")
+print(run("echo oi"))
+print(run("exit 3"))
+
+exit(0)
+print("isto não aparece")

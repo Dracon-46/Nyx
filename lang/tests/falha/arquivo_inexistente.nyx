@@ -1,0 +1,2 @@
+print("ok")
+x = read_file("target/nao_existe_nyx.txt")

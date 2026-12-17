@@ -330,12 +330,22 @@ match t:
 | `len(x)`     | tamanho do texto em bytes, ou quantos itens a lista ou o dicionário tem |
 | `ord(c)`     | código Unicode de um caractere (`ord("A")` = 65)             |
 | `chr(n)`     | caractere de um código Unicode (`chr(65)` = `"A"`)           |
+| `read_file(caminho)` | o arquivo inteiro, como `str`                        |
+| `write_file(caminho, texto)` | cria ou substitui o arquivo com o texto      |
+| `args()`     | argumentos da linha de comando (`list[str]`), sem o nome do programa |
+| `run(comando)` | roda um comando no terminal do sistema e devolve o código de saída |
+| `exit(codigo)` | encerra o programa com esse código (0 = deu certo)         |
 
-`int("12a")`, `chr(-1)` e `ord("ab")` param o programa com a linha do erro.
+`int("12a")`, `chr(-1)`, `ord("ab")` e `read_file` de um arquivo que não
+existe param o programa com a linha do erro.
+
+Com `nyx run`, o que vem depois do arquivo vai para o programa:
+`nyx run conta.nyx 1 2` faz `args()` valer `['1', '2']`. Argumentos,
+caminhos e comandos são UTF-8 em todos os sistemas (no Windows, o runtime
+converte de e para o UTF-16 do sistema).
 
 ## Fora da v0 (próximas versões)
 
-Leitura de arquivos,
-liberação de memória, módulos, ponteiros e acesso direto
+Liberação de memória, módulos, ponteiros e acesso direto
 à memória, assembly embutido, chamada de funções C (FFI), concorrência, e
 compilação sem sistema operacional por baixo (para o NyxOS).
