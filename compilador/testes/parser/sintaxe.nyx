@@ -1,0 +1,66 @@
+# Arquivo válido que usa toda a sintaxe (só para o parser; não precisa rodar).
+import modulo.sub
+struct Ponto { x: int; y: float }
+struct Linha:
+    a: Ponto
+    pontos: list[Ponto]
+    nomes: dict[str, list[int]]
+enum Forma { Vazia; Circulo(r: float) }
+enum Token:
+    Fim
+    Par(a: int, b: str)
+
+func soma(a, b: int, c) -> int:
+    return a + b * c
+
+func nada() { return }
+
+x: int = -2 ** -1 + ~3 // 2 /// 4 % 5 - 6 / 7
+y = not x == 1 and x != 2 or x <= 3 and x >= 4 or x < 5 or x > 6
+z = 1 | 2 ^ 3 & 4 << 5 >> 6
+t = "a\tb\n\"c\"\\"[1:][:2][:][0]
+w = x not in [1, 2,] and 3 in {1: 2, 3: 4,}
+d = {
+    "a": [1, 2],
+    "b": [],
+}
+l = Linha(Ponto(1, 2.5), [], d)
+l.a.x += 1
+l.pontos[0].y **= 2.0
+l.nomes["a"][0] //= 3
+l.a = Ponto(0, 0.0)
+s = l.pontos[1:2]
+n = soma(1, 2, 3); m = len(s)
+if x { pass }
+elif y { x = 1 }
+else { x = 2 }
+if x:
+    pass
+elif y:
+    break
+else:
+    continue
+while true:
+    for i in range(10):
+        x <<= 1
+        x >>= 1
+        x |= 1; x &= 1; x ^= 1; x %= 2; x /= 1; x -= 1; x *= 2; x ///= 2
+match Token.Par(1, "a"):
+    case Token.Fim:
+        pass
+    case Token.Par(_, nome):
+        print(nome)
+match x {
+    case 1 | -2 | 3 { pass }
+    case _ { pass }
+}
+match "a":
+    case "a" | "b":
+        pass
+    case _:
+        pass
+match true:
+    case true:
+        pass
+    case false:
+        pass

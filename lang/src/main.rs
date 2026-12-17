@@ -5,10 +5,12 @@
 //!   nyx build arquivo.nyx [-o saida] gera o executável
 //!   nyx ir    arquivo.nyx            mostra o LLVM IR gerado
 //!   nyx tokens arquivo.nyx           mostra os tokens (para conferir o lexer em Nyx)
+//!   nyx ast    arquivo.nyx           mostra a árvore (para conferir o parser em Nyx)
 
 mod ast;
 mod checker;
 mod codegen;
+mod dump;
 mod error;
 mod lexer;
 mod loader;
@@ -21,7 +23,7 @@ const RUNTIME_C: &str = include_str!("../runtime/nyx_rt.c");
 
 fn usage() -> ! {
     eprintln!(
-        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx> [argumentos...]\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>\n  nyx tokens <arquivo.nyx>"
+        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx> [argumentos...]\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>\n  nyx tokens <arquivo.nyx>\n  nyx ast    <arquivo.nyx>"
     );
     exit(2);
 }
@@ -49,13 +51,7 @@ fn compile_to_ir(path: &str) -> String {
 /// O lexer escrito em Nyx (compilador/tokens.nyx) imprime no mesmo formato,
 /// e compilador/testes/compara_tokens.sh compara os dois.
 fn print_tokens(path: &str) {
-    let src = match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("erro: não consegui ler '{}': {}", path, e);
-            exit(1);
-        }
-    };
+    let src = read_source(path);
     match lexer::lex(&src) {
         Ok(tokens) => {
             for t in tokens {
@@ -78,6 +74,31 @@ fn print_tokens(path: &str) {
         }
         Err(e) => {
             eprint!("{}", e.render(path, &src));
+            exit(1);
+        }
+    }
+}
+
+/// Mostra a árvore de um arquivo só (sem seguir os import), no formato de
+/// dump.rs. O parser escrito em Nyx (compilador/arvore.nyx) imprime no mesmo
+/// formato, e compilador/testes/compara_arvores.sh compara os dois.
+fn print_ast(path: &str) {
+    let src = read_source(path);
+    let prog = lexer::lex(&src).and_then(|tokens| parser::parse(tokens, 0));
+    match prog {
+        Ok(prog) => print!("{}", dump::program(&prog)),
+        Err(e) => {
+            eprint!("{}", e.render(path, &src));
+            exit(1);
+        }
+    }
+}
+
+fn read_source(path: &str) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("erro: não consegui ler '{}': {}", path, e);
             exit(1);
         }
     }
@@ -162,6 +183,7 @@ fn main() {
     match cmd {
         "ir" => print!("{}", compile_to_ir(file)),
         "tokens" => print_tokens(file),
+        "ast" => print_ast(file),
         "build" => {
             let out = match args.iter().position(|a| a == "-o") {
                 Some(i) if i + 1 < args.len() => PathBuf::from(&args[i + 1]),

@@ -1,0 +1,7 @@
+enum E:
+    A
+    B
+x = E.A
+match x:
+    case E.A(a) | E.B:
+        pass

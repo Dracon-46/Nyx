@@ -1,0 +1,671 @@
+# Parser da Nyx, escrito em Nyx: monta a árvore do programa (ast.nyx) a
+# partir dos tokens (lexer.nyx).
+#
+# É a tradução de lang/src/parser.rs. Os dois têm que montar exatamente a
+# mesma árvore e dar os mesmos erros: compilador/testes/compara_arvores.sh
+# confere isso em todos os arquivos .nyx do repositório.
+#
+# Precedência, da mais fraca para a mais forte:
+#   or < and < not < comparação < | < ^ < & < << >> < + - < * / // /// %
+#   < - ~ (unários) < ** < [ ] e . (índice, pedaço, campo, método)
+#   < chamada/primário
+#
+# Cada função par_... lê um pedaço do programa e para logo depois dele.
+# No primeiro erro, a compilação acaba (erro_fatal).
+
+import erros
+import lexer
+import ast
+
+struct Parser:
+    arquivo: str
+    fonte: str
+    toks: list[Token]
+    pos: int
+
+func parse(arquivo: str, fonte: str, toks: list[Token]) -> Programa:
+    p = Parser(arquivo, fonte, toks, 0)
+    return par_programa(p)
+
+# ---------- andar pelos tokens ----------
+
+# O tipo do token atual.
+func par_olha(p: Parser) -> str:
+    return p.toks[p.pos].tipo
+
+# O tipo do token n posições à frente (ou do último, o "fim").
+func par_olha_em(p: Parser, n: int) -> str:
+    i = p.pos + n
+    if i > len(p.toks) - 1:
+        i = len(p.toks) - 1
+    return p.toks[i].tipo
+
+func par_atual(p: Parser) -> Token:
+    return p.toks[p.pos]
+
+# Devolve o token atual e passa para o próximo. Nunca passa do "fim".
+func par_avanca(p: Parser) -> Token:
+    t = p.toks[p.pos]
+    if p.pos < len(p.toks) - 1:
+        p.pos += 1
+    return t
+
+func par_eh(p: Parser, tipo: str) -> bool:
+    return p.toks[p.pos].tipo == tipo
+
+# Se o token atual é desse tipo, passa por ele e devolve true.
+func par_come(p: Parser, tipo: str) -> bool:
+    if p.toks[p.pos].tipo == tipo:
+        par_avanca(p)
+        return true
+    return false
+
+# Erro no token atual.
+func par_falha(p: Parser, msg: str):
+    t = p.toks[p.pos]
+    erro_fatal(p.arquivo, p.fonte, t.linha, t.coluna, msg)
+
+func par_falha_em(p: Parser, linha: int, coluna: int, msg: str):
+    erro_fatal(p.arquivo, p.fonte, linha, coluna, msg)
+
+# O token tem que ser desse tipo; `oque` descreve o que faltou no erro.
+func par_espera(p: Parser, tipo: str, oque: str) -> Token:
+    if not par_eh(p, tipo):
+        par_falha(p, "esperava " + oque + ", encontrei " + par_descreve(par_atual(p)))
+    return par_avanca(p)
+
+# Um nome (variável, função, campo...).
+func par_nome(p: Parser, oque: str) -> str:
+    if not par_eh(p, "nome"):
+        par_falha(p, "esperava " + oque + ", encontrei " + par_descreve(par_atual(p)))
+    return par_avanca(p).texto
+
+# Como o token aparece nas mensagens de erro.
+func par_descreve(t: Token) -> str:
+    match t.tipo:
+        case "inteiro":
+            return "o número " + t.texto
+        case "decimal":
+            return "o número " + str(float(t.texto))
+        case "texto":
+            return "um texto"
+        case "nome":
+            return "'" + t.texto + "'"
+        case "nova_linha":
+            return "o fim da linha"
+        case "recuo":
+            return "uma indentação"
+        case "fim_recuo":
+            return "o fim do bloco"
+        case "fim":
+            return "o fim do arquivo"
+        case _:
+            return "'" + t.tipo + "'"
+
+# Dentro de um dicionário, as quebras de linha não separam comandos.
+func par_pula_linhas(p: Parser):
+    while par_eh(p, "nova_linha"):
+        par_avanca(p)
+
+func par_pula_separadores(p: Parser):
+    while par_eh(p, "nova_linha") or par_eh(p, ";"):
+        par_avanca(p)
+
+func par_msg_definicoes() -> str:
+    return "funções, structs e enums só podem ser definidos no nível de fora, não dentro de blocos"
+
+# ---------- programa e definições ----------
+
+func par_programa(p: Parser) -> Programa:
+    prog = Programa([], [], [], [], [])
+    par_pula_separadores(p)
+    while not par_eh(p, "fim"):
+        tipo = par_olha(p)
+        if tipo == "import":
+            t = par_avanca(p)
+            # import lexer, ou import pasta.lexer (pasta/lexer.nyx)
+            nome = par_nome(p, "o nome do arquivo a importar (ex.: import lexer)")
+            while par_come(p, "."):
+                nome += "." + par_nome(p, "o nome depois de '.'")
+            par_fim_comando(p)
+            prog.imports.append(Import(nome, t.linha, t.coluna))
+        elif tipo == "struct":
+            prog.structs.append(par_struct(p))
+        elif tipo == "enum":
+            prog.enums.append(par_enum(p))
+        elif tipo == "func":
+            prog.funcs.append(par_func(p))
+        elif tipo == "recuo":
+            par_falha(p, "indentação inesperada")
+        else:
+            prog.principal.append(par_cmd(p))
+        par_pula_separadores(p)
+    return prog
+
+func par_func(p: Parser) -> Func:
+    inicio = par_avanca(p)
+    nome = par_nome(p, "o nome da função")
+    par_espera(p, "(", "'('")
+    params: list[Campo] = []
+    if not par_eh(p, ")"):
+        while true:
+            pnome = par_nome(p, "o nome do parâmetro")
+            # `x: int` declara o tipo; só `x` deixa o tipo para cada chamada decidir.
+            tipo = Tipo.Nenhum
+            if par_come(p, ":"):
+                tipo = par_tipo(p)
+            params.append(Campo(pnome, tipo))
+            if not par_come(p, ","):
+                break
+    par_espera(p, ")", "')'")
+    ret = Tipo.Nenhum
+    if par_come(p, "->"):
+        ret = par_tipo(p)
+    corpo = par_bloco(p)
+    return Func(nome, params, ret, corpo, inicio.linha, inicio.coluna)
+
+# Abre a lista de itens de uma struct, enum ou match: ':' e um item por linha
+# indentada, ou '{' com itens separados por ';' ou linha. Devolve o tipo do
+# token que fecha a lista.
+func par_abre_itens(p: Parser, oque: str) -> str:
+    if par_come(p, ":"):
+        par_espera(p, "nova_linha", "uma quebra de linha depois de ':'")
+        par_espera(p, "recuo", oque)
+        return "fim_recuo"
+    if par_come(p, "{"):
+        return "}"
+    par_falha(p, "esperava ':' ou '{', encontrei " + par_descreve(par_atual(p)))
+    return ""
+
+# Antes de cada item: pula linhas vazias e diz se a lista continua.
+func par_mais_itens(p: Parser, fecha: str) -> bool:
+    par_pula_separadores(p)
+    if par_eh(p, "fim") and fecha != "fim":
+        par_falha(p, "o bloco não foi fechado")
+    if par_eh(p, fecha):
+        par_avanca(p)
+        return false
+    return true
+
+# `x: int`, usado nos campos de structs e de variantes.
+func par_campo(p: Parser) -> Campo:
+    nome = par_nome(p, "o nome de um campo (ex.: x: int)")
+    par_espera(p, ":", "':' e o tipo do campo (ex.: x: int)")
+    return Campo(nome, par_tipo(p))
+
+func par_struct(p: Parser) -> DefStruct:
+    inicio = par_avanca(p)
+    nome = par_nome(p, "o nome da struct")
+    fecha = par_abre_itens(p, "os campos da struct, indentados")
+    campos: list[Campo] = []
+    while par_mais_itens(p, fecha):
+        campos.append(par_campo(p))
+        par_fim_comando(p)
+    return DefStruct(nome, campos, inicio.linha, inicio.coluna)
+
+# enum Nome: e uma variante por linha: `Mais`, ou `Numero(valor: int)`.
+func par_enum(p: Parser) -> DefEnum:
+    inicio = par_avanca(p)
+    nome = par_nome(p, "o nome do enum")
+    fecha = par_abre_itens(p, "as variantes do enum, indentadas")
+    variantes: list[Variante] = []
+    while par_mais_itens(p, fecha):
+        vnome = par_nome(p, "o nome de uma variante")
+        campos: list[Campo] = []
+        if par_come(p, "("):
+            while not par_eh(p, ")"):
+                campos.append(par_campo(p))
+                if not par_come(p, ","):
+                    break
+            par_espera(p, ")", "')'")
+        variantes.append(Variante(vnome, campos))
+        par_fim_comando(p)
+    return DefEnum(nome, variantes, inicio.linha, inicio.coluna)
+
+func par_tipo(p: Parser) -> Tipo:
+    nome = par_nome(p, "um tipo")
+    match nome:
+        case "int":
+            return Tipo.Int
+        case "float":
+            return Tipo.Float
+        case "bool":
+            return Tipo.Bool
+        case "str":
+            return Tipo.Str
+        case "list":
+            # list[T], e T pode ser outra lista: list[list[int]]
+            par_espera(p, "[", "'[' e o tipo dos elementos (ex.: list[int])")
+            elem = par_tipo(p)
+            par_espera(p, "]", "']'")
+            return Tipo.Lista(elem)
+        case "dict":
+            par_espera(p, "[", "'[' e os tipos da chave e do valor (ex.: dict[str, int])")
+            k = par_tipo(p)
+            par_espera(p, ",", "',' e o tipo do valor (ex.: dict[str, int])")
+            v = par_tipo(p)
+            par_espera(p, "]", "']'")
+            return Tipo.Dict(k, v)
+        case _:
+            # outro nome: uma struct ou enum; o verificador confere se existe
+            return Tipo.Nomeado(nome)
+
+# ---------- blocos ----------
+
+# Um bloco começa com ':' (indentação) ou '{' (chaves).
+func par_bloco(p: Parser) -> list[Cmd]:
+    corpo: list[Cmd] = []
+    if par_come(p, ":"):
+        par_espera(p, "nova_linha", "uma quebra de linha depois de ':'")
+        par_espera(p, "recuo", "um bloco indentado")
+        par_pula_separadores(p)
+        while not par_eh(p, "fim_recuo") and not par_eh(p, "fim"):
+            corpo.append(par_cmd(p))
+            par_pula_separadores(p)
+        par_espera(p, "fim_recuo", "o fim do bloco")
+    elif par_come(p, "{"):
+        par_pula_separadores(p)
+        while not par_eh(p, "}"):
+            if par_eh(p, "fim"):
+                par_falha(p, "esperava '}'")
+            t = par_olha(p)
+            if t == "func" or t == "struct" or t == "enum":
+                par_falha(p, par_msg_definicoes())
+            corpo.append(par_cmd(p))
+            par_pula_separadores(p)
+        par_avanca(p)
+    else:
+        par_falha(p, "esperava ':' ou '{' para abrir um bloco, encontrei " + par_descreve(par_atual(p)))
+    return corpo
+
+# Depois de um bloco com chaves, `else`/`elif` podem vir na linha seguinte.
+func par_vem_else(p: Parser) -> bool:
+    t = par_olha(p)
+    if t == "elif" or t == "else":
+        return true
+    if t == "nova_linha":
+        depois = par_olha_em(p, 1)
+        anterior = p.pos - 1
+        if anterior < 0:
+            anterior = 0
+        if (depois == "elif" or depois == "else") and p.toks[anterior].tipo == "}":
+            par_avanca(p)
+            return true
+    return false
+
+# ---------- comandos ----------
+
+func par_cmd(p: Parser) -> Cmd:
+    inicio = par_atual(p)
+    linha = inicio.linha
+    coluna = inicio.coluna
+    t = inicio.tipo
+    forma = FormaCmd.Pass
+    if t == "func" or t == "struct" or t == "enum":
+        par_falha(p, par_msg_definicoes())
+    elif t == "import":
+        par_falha(p, "import só pode aparecer no nível de fora, não dentro de blocos")
+    elif t == "match":
+        return Cmd(par_match(p), linha, coluna)
+    elif t == "return":
+        par_avanca(p)
+        o = par_olha(p)
+        if o == "nova_linha" or o == ";" or o == "}" or o == "fim_recuo" or o == "fim":
+            forma = FormaCmd.Return(expr_nada())
+        else:
+            forma = FormaCmd.Return(par_expr(p))
+    elif t == "break":
+        par_avanca(p)
+        forma = FormaCmd.Break
+    elif t == "pass":
+        par_avanca(p)
+        forma = FormaCmd.Pass
+    elif t == "for":
+        par_avanca(p)
+        var = par_nome(p, "o nome da variável do for")
+        par_espera(p, "in", "'in' (ex.: for x in lista:)")
+        iter = par_expr(p)
+        corpo = par_bloco(p)
+        return Cmd(FormaCmd.For(var, iter, corpo), linha, coluna)
+    elif t == "continue":
+        par_avanca(p)
+        forma = FormaCmd.Continue
+    elif t == "if":
+        return par_if(p)
+    elif t == "while":
+        par_avanca(p)
+        cond = par_expr(p)
+        corpo = par_bloco(p)
+        return Cmd(FormaCmd.While(cond, corpo), linha, coluna)
+    elif t == "nome" and (par_olha_em(p, 1) == "=" or par_olha_em(p, 1) == ":"):
+        par_avanca(p)
+        tipo = Tipo.Nenhum
+        if par_come(p, ":"):
+            tipo = par_tipo(p)
+        par_espera(p, "=", "'='")
+        valor = par_expr(p)
+        forma = FormaCmd.Atribui(inicio.texto, tipo, valor)
+    elif t == "nome" and par_op_composto(par_olha_em(p, 1)) != "":
+        # x += 1  vira  x = x + 1  (o mesmo para -=, *=, **=, ///= ...)
+        par_avanca(p)
+        op = par_op_composto(par_avanca(p).tipo)
+        dir = par_expr(p)
+        esq = nova_expr(FormaExpr.Var(inicio.texto), linha, coluna)
+        valor = nova_expr(FormaExpr.Binario(op, esq, dir), linha, coluna)
+        forma = FormaCmd.Atribui(inicio.texto, Tipo.Nenhum, valor)
+    else:
+        forma = par_cmd_expr(p)
+    par_fim_comando(p)
+    return Cmd(forma, linha, coluna)
+
+# Comando que começa com uma expressão: print(x), ou uma atribuição a item
+# de lista ou campo: lista[i] = valor, ponto.x += 1.
+func par_cmd_expr(p: Parser) -> FormaCmd:
+    e = par_expr(p)
+    o = par_olha(p)
+    if o != "=" and par_op_composto(o) == "":
+        return FormaCmd.Expressao(e)
+    # op: a conta da atribuição composta ("+" em +=), ou "" no = simples
+    op = par_op_composto(o)
+    match e.forma:
+        case FormaExpr.Indice(alvo, indice):
+            par_avanca(p)
+            valor = par_expr(p)
+            return FormaCmd.AtribuiIndice(alvo, indice, op, valor)
+        case FormaExpr.Campo(alvo, campo):
+            par_avanca(p)
+            valor = par_expr(p)
+            return FormaCmd.AtribuiCampo(alvo, campo, op, valor)
+        case _:
+            par_falha(p, "só dá para atribuir a uma variável (x = 1), a um item de lista (l[0] = 1) ou a um campo (p.x = 1)")
+            return FormaCmd.Pass
+
+# Para cada atribuição composta, a conta que ela faz: "+=" faz "+".
+# Para qualquer outro token: "".
+func par_op_composto(t: str) -> str:
+    match t:
+        case "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "//=" | "///=" | "&=" | "|=" | "^=" | "<<=" | ">>=":
+            return t[:len(t) - 1]
+        case _:
+            return ""
+
+func par_fim_comando(p: Parser):
+    o = par_olha(p)
+    if o == "nova_linha" or o == ";":
+        par_avanca(p)
+    elif o != "}" and o != "fim_recuo" and o != "fim":
+        par_falha(p, "esperava o fim da linha, encontrei " + par_descreve(par_atual(p)))
+
+func par_if(p: Parser) -> Cmd:
+    inicio = par_avanca(p)
+    conds: list[Expr] = []
+    corpos: list[list[Cmd]] = []
+    conds.append(par_expr(p))
+    corpos.append(par_bloco(p))
+    senao: list[Cmd] = []
+    tem_senao = false
+    while par_vem_else(p):
+        if par_come(p, "elif"):
+            conds.append(par_expr(p))
+            corpos.append(par_bloco(p))
+        else:
+            par_avanca(p)
+            senao = par_bloco(p)
+            tem_senao = true
+            break
+    return Cmd(FormaCmd.If(conds, corpos, senao, tem_senao), inicio.linha, inicio.coluna)
+
+# match valor: e os casos, cada um com `case padrões:` e um bloco.
+func par_match(p: Parser) -> FormaCmd:
+    par_avanca(p)
+    valor = par_expr(p)
+    fecha = par_abre_itens(p, "os 'case' do match, indentados")
+    casos: list[Caso] = []
+    while par_mais_itens(p, fecha):
+        t = par_atual(p)
+        par_espera(p, "case", "'case'")
+        padroes = [par_padrao(p)]
+        while par_come(p, "|"):
+            padroes.append(par_padrao(p))
+        if len(padroes) > 1 and par_da_nomes(padroes):
+            par_falha_em(p, t.linha, t.coluna, "um case com '|' não pode dar nome aos campos; escreva um case para cada variante")
+        corpo = par_bloco(p)
+        casos.append(Caso(padroes, corpo, t.linha, t.coluna))
+    if len(casos) == 0:
+        par_falha(p, "o match precisa de pelo menos um 'case'")
+    return FormaCmd.Match(valor, casos)
+
+# Algum padrão dá nome aos campos da variante? (Token.Numero(v))
+func par_da_nomes(padroes: list[Padrao]) -> bool:
+    for pd in padroes:
+        match pd:
+            case Padrao.Variante(_, _, nomes):
+                if len(nomes) > 0:
+                    return true
+            case _:
+                pass
+    return false
+
+# Um padrão: _, 3, -1, "a", true, Token.Mais, Token.Numero(v).
+func par_padrao(p: Parser) -> Padrao:
+    t = par_avanca(p)
+    match t.tipo:
+        case "inteiro":
+            return Padrao.Int(int(t.texto))
+        case "-":
+            n = par_avanca(p)
+            if n.tipo != "inteiro":
+                par_falha_em(p, t.linha, t.coluna, "esperava um número depois de '-'")
+            return Padrao.Int(-int(n.texto))
+        case "texto":
+            return Padrao.Texto(t.texto)
+        case "true":
+            return Padrao.Bool(true)
+        case "false":
+            return Padrao.Bool(false)
+        case "nome":
+            if t.texto == "_":
+                return Padrao.Qualquer
+            par_espera(p, ".", "'.' e a variante (ex.: Token.Mais)")
+            variante = par_nome(p, "o nome da variante")
+            nomes: list[str] = []
+            if par_come(p, "("):
+                while not par_eh(p, ")"):
+                    nomes.append(par_nome(p, "um nome para o campo (ou _)"))
+                    if not par_come(p, ","):
+                        break
+                par_espera(p, ")", "')'")
+            return Padrao.Variante(t.texto, variante, nomes)
+        case _:
+            par_falha_em(p, t.linha, t.coluna, "esperava um padrão (um número, texto, true/false, _ ou Enum.Variante), encontrei " + par_descreve(t))
+            return Padrao.Qualquer
+
+# ---------- expressões ----------
+
+func par_expr(p: Parser) -> Expr:
+    return par_or(p)
+
+func par_or(p: Parser) -> Expr:
+    esq = par_and(p)
+    while par_eh(p, "or"):
+        t = par_avanca(p)
+        dir = par_and(p)
+        esq = nova_expr(FormaExpr.Binario("or", esq, dir), t.linha, t.coluna)
+    return esq
+
+func par_and(p: Parser) -> Expr:
+    esq = par_not(p)
+    while par_eh(p, "and"):
+        t = par_avanca(p)
+        dir = par_not(p)
+        esq = nova_expr(FormaExpr.Binario("and", esq, dir), t.linha, t.coluna)
+    return esq
+
+func par_not(p: Parser) -> Expr:
+    if par_eh(p, "not"):
+        t = par_avanca(p)
+        e = par_not(p)
+        return nova_expr(FormaExpr.Unario("not", e), t.linha, t.coluna)
+    return par_comparacao(p)
+
+func par_eh_comparacao(o: str) -> bool:
+    return o == "==" or o == "!=" or o == "<" or o == "<=" or o == ">" or o == ">=" or o == "in"
+
+# a == b, a < b, x in lista, x not in lista. Só uma comparação por vez.
+func par_comparacao(p: Parser) -> Expr:
+    esq = par_binario(p, 0)
+    o = par_olha(p)
+    op = o
+    if o == "not" and par_olha_em(p, 1) == "in":
+        par_avanca(p)
+        op = "not in"
+    elif not par_eh_comparacao(o):
+        return esq
+    t = par_avanca(p)
+    dir = par_binario(p, 0)
+    if par_eh_comparacao(par_olha(p)):
+        par_falha(p, "comparações encadeadas não são aceitas; use 'and'")
+    return nova_expr(FormaExpr.Binario(op, esq, dir), t.linha, t.coluna)
+
+# Os níveis de operadores que se agrupam da esquerda para a direita
+# (a - b - c é (a - b) - c), do mais fraco ao mais forte:
+#   0: |    1: ^    2: &    3: << >>    4: + -    5: * / // /// %
+func par_op_do_nivel(nivel: int, o: str) -> bool:
+    match nivel:
+        case 0:
+            return o == "|"
+        case 1:
+            return o == "^"
+        case 2:
+            return o == "&"
+        case 3:
+            return o == "<<" or o == ">>"
+        case 4:
+            return o == "+" or o == "-"
+        case _:
+            return o == "*" or o == "/" or o == "//" or o == "///" or o == "%"
+
+func par_binario(p: Parser, nivel: int) -> Expr:
+    if nivel == 6:
+        return par_unario(p)
+    esq = par_binario(p, nivel + 1)
+    while par_op_do_nivel(nivel, par_olha(p)):
+        t = par_avanca(p)
+        dir = par_binario(p, nivel + 1)
+        esq = nova_expr(FormaExpr.Binario(t.tipo, esq, dir), t.linha, t.coluna)
+    return esq
+
+# -x e ~x. Ficam abaixo do ** para que -2 ** 2 seja -(2 ** 2) = -4, como no Python.
+func par_unario(p: Parser) -> Expr:
+    o = par_olha(p)
+    if o == "-" or o == "~":
+        t = par_avanca(p)
+        e = par_unario(p)
+        return nova_expr(FormaExpr.Unario(o, e), t.linha, t.coluna)
+    return par_potencia(p)
+
+# a ** b. Agrupa da direita para a esquerda: 2 ** 3 ** 2 = 2 ** (3 ** 2).
+# O lado direito pode ter sinal: 2 ** -1.
+func par_potencia(p: Parser) -> Expr:
+    base = par_posfixo(p)
+    if par_eh(p, "**"):
+        t = par_avanca(p)
+        expoente = par_unario(p)
+        return nova_expr(FormaExpr.Binario("**", base, expoente), t.linha, t.coluna)
+    return base
+
+# Depois de um valor: colchetes (texto[i], texto[a:b], texto[:b], texto[a:]),
+# campos (ponto.x) e métodos (lista.append(x)). Podem se repetir:
+# m[0][1], texto[1:][0], linha.pontos[0].x.
+func par_posfixo(p: Parser) -> Expr:
+    valor = par_primario(p)
+    while true:
+        if par_eh(p, "."):
+            t = par_avanca(p)
+            membro = par_nome(p, "o nome de um campo ou método depois de '.'")
+            if not par_come(p, "("):
+                valor = nova_expr(FormaExpr.Campo(valor, membro), t.linha, t.coluna)
+                continue
+            argumentos: list[Expr] = []
+            while not par_eh(p, ")"):
+                argumentos.append(par_expr(p))
+                if not par_come(p, ","):
+                    break
+            par_espera(p, ")", "')'")
+            valor = nova_expr(FormaExpr.Metodo(valor, membro, argumentos), t.linha, t.coluna)
+            continue
+        if not par_eh(p, "["):
+            break
+        t = par_avanca(p)
+        inicio = expr_nada()
+        if not par_eh(p, ":"):
+            inicio = par_expr(p)
+        # Sem ':' é um índice. O início nunca falta aqui: se faltasse, o
+        # token atual seria o ':'.
+        forma = FormaExpr.Indice(valor, inicio)
+        if par_come(p, ":"):
+            fim = expr_nada()
+            if not par_eh(p, "]"):
+                fim = par_expr(p)
+            forma = FormaExpr.Pedaco(valor, inicio, fim)
+        par_espera(p, "]", "']'")
+        valor = nova_expr(forma, t.linha, t.coluna)
+    return valor
+
+func par_primario(p: Parser) -> Expr:
+    t = par_avanca(p)
+    match t.tipo:
+        case "inteiro":
+            return nova_expr(FormaExpr.Int(int(t.texto)), t.linha, t.coluna)
+        case "decimal":
+            return nova_expr(FormaExpr.Float(float(t.texto)), t.linha, t.coluna)
+        case "true":
+            return nova_expr(FormaExpr.Bool(true), t.linha, t.coluna)
+        case "false":
+            return nova_expr(FormaExpr.Bool(false), t.linha, t.coluna)
+        case "texto":
+            return nova_expr(FormaExpr.Texto(t.texto), t.linha, t.coluna)
+        case "(":
+            e = par_expr(p)
+            par_espera(p, ")", "')'")
+            return e
+        case "[":
+            # [a, b, c]; aceita vírgula sobrando no fim: [a, b,]
+            itens: list[Expr] = []
+            while not par_eh(p, "]"):
+                itens.append(par_expr(p))
+                if not par_come(p, ","):
+                    break
+            par_espera(p, "]", "']' para fechar a lista")
+            return nova_expr(FormaExpr.Lista(itens), t.linha, t.coluna)
+        case "{":
+            # {chave: valor, ...}; pode ocupar várias linhas
+            chaves: list[Expr] = []
+            valores: list[Expr] = []
+            while true:
+                par_pula_linhas(p)
+                if par_eh(p, "}"):
+                    break
+                chaves.append(par_expr(p))
+                par_espera(p, ":", "':' entre a chave e o valor")
+                valores.append(par_expr(p))
+                par_pula_linhas(p)
+                if not par_come(p, ","):
+                    break
+            par_pula_linhas(p)
+            par_espera(p, "}", "'}' para fechar o dicionário")
+            return nova_expr(FormaExpr.Dict(chaves, valores), t.linha, t.coluna)
+        case "nome":
+            if not par_come(p, "("):
+                return nova_expr(FormaExpr.Var(t.texto), t.linha, t.coluna)
+            argumentos: list[Expr] = []
+            if not par_eh(p, ")"):
+                while true:
+                    argumentos.append(par_expr(p))
+                    if not par_come(p, ","):
+                        break
+            par_espera(p, ")", "')'")
+            return nova_expr(FormaExpr.Chamada(t.texto, argumentos), t.linha, t.coluna)
+        case _:
+            par_falha_em(p, t.linha, t.coluna, "esperava uma expressão, encontrei " + par_descreve(t))
+            return expr_nada()

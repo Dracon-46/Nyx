@@ -198,7 +198,8 @@ print(maior(2.5, 1.0))       # usa maior<float,float>
 - Uma função genérica só é verificada quando é chamada, e os erros apontam a
   linha dentro dela (ex.: `maior("a", 1)` dá erro em `a > b`).
 - O tipo de retorno é opcional: se omitido, é deduzido dos `return`.
-- Funções recursivas precisam declarar o tipo de retorno (`-> int`).
+- Funções recursivas que devolvem um valor precisam declarar o tipo de retorno
+  (`-> int`). As que não devolvem nada (nenhum `return valor`) não precisam.
 - Funções são definidas no nível de cima do arquivo.
 
 ## Programa

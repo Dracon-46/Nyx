@@ -1,0 +1,208 @@
+# Mostra a árvore que o parser em Nyx monta para um arquivo, no mesmo
+# formato do `nyx ast` do compilador em Rust (lang/src/dump.rs). Serve para
+# conferir que os dois parsers montam a mesma árvore
+# (testes/compara_arvores.sh).
+#
+# Formato:
+# - cada comando numa linha, com 2 espaços de recuo por nível de bloco;
+# - cada coisa marca onde começa: nome@linha:coluna;
+# - expressões ficam entre parênteses: (+@3:7 (var@3:5 x) (int@3:9 1)).
+#
+# uso: arvore <arquivo.nyx>
+
+import parser
+import mostra
+
+func arv_linha(nivel: int, texto: str):
+    print(espacos(2 * nivel) + texto)
+
+func arv_pos(linha: int, coluna: int) -> str:
+    return "@" + str(linha) + ":" + str(coluna)
+
+# O tipo foi escrito? (Tipo.Nenhum quer dizer que não)
+func arv_tem_tipo(t: Tipo) -> bool:
+    match t:
+        case Tipo.Nenhum:
+            return false
+        case _:
+            return true
+
+func arv_campos(campos: list[Campo]) -> str:
+    r = ""
+    for i in range(len(campos)):
+        if i > 0:
+            r += ", "
+        r += campos[i].nome + ": " + tipo_texto(campos[i].tipo)
+    return r
+
+func arv_programa(prog: Programa):
+    for imp in prog.imports:
+        arv_linha(0, "import" + arv_pos(imp.linha, imp.coluna) + " " + imp.nome)
+    for st in prog.structs:
+        arv_linha(0, "struct" + arv_pos(st.linha, st.coluna) + " " + st.nome)
+        for c in st.campos:
+            arv_linha(1, c.nome + ": " + tipo_texto(c.tipo))
+    for en in prog.enums:
+        arv_linha(0, "enum" + arv_pos(en.linha, en.coluna) + " " + en.nome)
+        for v in en.variantes:
+            if len(v.campos) == 0:
+                arv_linha(1, v.nome)
+            else:
+                arv_linha(1, v.nome + "(" + arv_campos(v.campos) + ")")
+    for f in prog.funcs:
+        params = ""
+        for i in range(len(f.params)):
+            if i > 0:
+                params += ", "
+            params += f.params[i].nome
+            if arv_tem_tipo(f.params[i].tipo):
+                params += ": " + tipo_texto(f.params[i].tipo)
+        ret = ""
+        if arv_tem_tipo(f.ret):
+            ret = " -> " + tipo_texto(f.ret)
+        arv_linha(0, "func" + arv_pos(f.linha, f.coluna) + " " + f.nome + "(" + params + ")" + ret)
+        arv_corpo(1, f.corpo)
+    arv_linha(0, "main")
+    arv_corpo(1, prog.principal)
+
+func arv_corpo(nivel: int, corpo: list[Cmd]):
+    for c in corpo:
+        arv_cmd(nivel, c)
+
+func arv_cmd(nivel: int, c: Cmd):
+    pos = arv_pos(c.linha, c.coluna)
+    match c.forma:
+        case FormaCmd.Atribui(nome, tipo, valor):
+            t = ""
+            if arv_tem_tipo(tipo):
+                t = ": " + tipo_texto(tipo)
+            arv_linha(nivel, "assign" + pos + " " + nome + t + " = " + arv_expr(valor))
+        case FormaCmd.Expressao(valor):
+            arv_linha(nivel, "expr" + pos + " " + arv_expr(valor))
+        case FormaCmd.AtribuiIndice(alvo, indice, op, valor):
+            arv_linha(nivel, "index_assign" + pos + " " + arv_expr(alvo) + " " + arv_expr(indice) + " " + op + "= " + arv_expr(valor))
+        case FormaCmd.AtribuiCampo(alvo, campo, op, valor):
+            arv_linha(nivel, "field_assign" + pos + " " + arv_expr(alvo) + " " + campo + " " + op + "= " + arv_expr(valor))
+        case FormaCmd.Match(valor, casos):
+            arv_linha(nivel, "match" + pos + " " + arv_expr(valor))
+            for caso in casos:
+                padroes = ""
+                for i in range(len(caso.padroes)):
+                    if i > 0:
+                        padroes += " | "
+                    padroes += arv_padrao(caso.padroes[i])
+                arv_linha(nivel + 1, "case" + arv_pos(caso.linha, caso.coluna) + " " + padroes)
+                arv_corpo(nivel + 2, caso.corpo)
+        case FormaCmd.If(conds, corpos, senao, tem_senao):
+            for i in range(len(conds)):
+                if i == 0:
+                    arv_linha(nivel, "if" + pos + " " + arv_expr(conds[i]))
+                else:
+                    arv_linha(nivel, "elif " + arv_expr(conds[i]))
+                arv_corpo(nivel + 1, corpos[i])
+            if tem_senao:
+                arv_linha(nivel, "else")
+                arv_corpo(nivel + 1, senao)
+        case FormaCmd.While(cond, corpo):
+            arv_linha(nivel, "while" + pos + " " + arv_expr(cond))
+            arv_corpo(nivel + 1, corpo)
+        case FormaCmd.For(var, iter, corpo):
+            arv_linha(nivel, "for" + pos + " " + var + " " + arv_expr(iter))
+            arv_corpo(nivel + 1, corpo)
+        case FormaCmd.Pass:
+            arv_linha(nivel, "pass" + pos)
+        case FormaCmd.Return(valor):
+            if arv_eh_nada(valor):
+                arv_linha(nivel, "return" + pos)
+            else:
+                arv_linha(nivel, "return" + pos + " " + arv_expr(valor))
+        case FormaCmd.Break:
+            arv_linha(nivel, "break" + pos)
+        case FormaCmd.Continue:
+            arv_linha(nivel, "continue" + pos)
+
+func arv_eh_nada(e: Expr) -> bool:
+    match e.forma:
+        case FormaExpr.Nada:
+            return true
+        case _:
+            return false
+
+# Um lado de um pedaço (texto[a:b]): a expressão, ou _ quando falta.
+func arv_lado(e: Expr) -> str:
+    if arv_eh_nada(e):
+        return "_"
+    return arv_expr(e)
+
+# Cada expressão da lista, com um espaço antes.
+func arv_lista(itens: list[Expr]) -> str:
+    r = ""
+    for e in itens:
+        r += " " + arv_expr(e)
+    return r
+
+func arv_expr(e: Expr) -> str:
+    pos = arv_pos(e.linha, e.coluna)
+    r = ""
+    match e.forma:
+        case FormaExpr.Nada:
+            r = "nada"
+        case FormaExpr.Int(n):
+            r = "int" + pos + " " + str(n)
+        case FormaExpr.Float(x):
+            r = "float" + pos + " " + str(x)
+        case FormaExpr.Bool(logico):
+            r = "bool" + pos + " " + str(logico)
+        case FormaExpr.Texto(s):
+            r = "str" + pos + " \"" + escapa(s) + "\""
+        case FormaExpr.Var(nome):
+            r = "var" + pos + " " + nome
+        case FormaExpr.Unario(op, valor):
+            r = op + pos + " " + arv_expr(valor)
+        case FormaExpr.Binario(op, esq, dir):
+            r = op + pos + " " + arv_expr(esq) + " " + arv_expr(dir)
+        case FormaExpr.Chamada(nome, argumentos):
+            r = "call" + pos + " " + nome + arv_lista(argumentos)
+        case FormaExpr.Indice(valor, indice):
+            r = "index" + pos + " " + arv_expr(valor) + " " + arv_expr(indice)
+        case FormaExpr.Pedaco(valor, inicio, fim):
+            r = "slice" + pos + " " + arv_expr(valor) + " " + arv_lado(inicio) + " " + arv_lado(fim)
+        case FormaExpr.Lista(itens):
+            r = "list" + pos + arv_lista(itens)
+        case FormaExpr.Metodo(valor, nome, argumentos):
+            r = "method" + pos + " " + arv_expr(valor) + " " + nome + arv_lista(argumentos)
+        case FormaExpr.Campo(valor, nome):
+            r = "field" + pos + " " + arv_expr(valor) + " " + nome
+        case FormaExpr.Dict(chaves, valores):
+            r = "dict" + pos
+            for i in range(len(chaves)):
+                r += " " + arv_expr(chaves[i]) + " " + arv_expr(valores[i])
+    return "(" + r + ")"
+
+func arv_padrao(pd: Padrao) -> str:
+    match pd:
+        case Padrao.Qualquer:
+            return "_"
+        case Padrao.Int(n):
+            return str(n)
+        case Padrao.Texto(s):
+            return "\"" + escapa(s) + "\""
+        case Padrao.Bool(logico):
+            return str(logico)
+        case Padrao.Variante(enum_nome, variante, nomes):
+            if len(nomes) == 0:
+                return enum_nome + "." + variante
+            r = enum_nome + "." + variante + "("
+            for i in range(len(nomes)):
+                if i > 0:
+                    r += ", "
+                r += nomes[i]
+            return r + ")"
+
+a = args()
+if len(a) != 1:
+    print("uso: arvore <arquivo.nyx>")
+    exit(2)
+caminho = a[0]
+fonte = read_file(caminho)
+arv_programa(parse(caminho, fonte, lex(caminho, fonte)))

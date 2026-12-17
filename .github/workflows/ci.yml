@@ -72,3 +72,6 @@ jobs:
       - name: Lexer em Nyx igual ao lexer em Rust
         working-directory: .
         run: bash compilador/testes/compara_tokens.sh
+      - name: Parser em Nyx igual ao parser em Rust
+        working-directory: .
+        run: bash compilador/testes/compara_arvores.sh

@@ -1,0 +1,8 @@
+# Função recursiva que não devolve nada não precisa de `->`.
+func conta(n: int):
+    if n == 0:
+        return
+    conta(n - 1)
+    print(n)
+
+conta(3)
