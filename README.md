@@ -65,6 +65,7 @@ Requisitos: [Rust](https://rustup.rs) e `clang` (LLVM).
 cd lang
 cargo build --release
 ./target/release/nyx run examples/ola.nyx      # compila e executa
+./target/release/nyx run prog.nyx a b         # passa 'a' e 'b' para args()
 ./target/release/nyx build examples/ola.nyx -o ola   # gera o executável
 ./target/release/nyx ir examples/ola.nyx       # mostra o LLVM IR gerado
 tests/run_tests.sh                             # roda os testes

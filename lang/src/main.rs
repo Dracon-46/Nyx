@@ -19,7 +19,7 @@ const RUNTIME_C: &str = include_str!("../runtime/nyx_rt.c");
 
 fn usage() -> ! {
     eprintln!(
-        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx>\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>"
+        "Nyx v0\n\nuso:\n  nyx run   <arquivo.nyx> [argumentos...]\n  nyx build <arquivo.nyx> [-o saida]\n  nyx ir    <arquivo.nyx>"
     );
     exit(2);
 }
@@ -62,6 +62,9 @@ fn link(ir: &str, out: &Path) {
     // No Windows ela já faz parte da biblioteca C padrão, e "-lm" não existe.
     if !cfg!(windows) {
         cmd.arg("-lm");
+    } else {
+        // CommandLineToArgvW, que o runtime usa para ler os argumentos em UTF-8
+        cmd.arg("-lshell32");
     }
     let status = cmd.status();
     let _ = std::fs::remove_dir_all(&dir);
@@ -102,7 +105,8 @@ fn main() {
             let ir = compile_to_ir(file);
             let exe = std::env::temp_dir().join(format!("nyx-run-{}", std::process::id()));
             link(&ir, &exe);
-            let status = Command::new(&exe).status();
+            // o que vem depois do arquivo vai para o programa: args()
+            let status = Command::new(&exe).args(&args[2..]).status();
             let _ = std::fs::remove_file(&exe);
             match status {
                 Ok(s) => exit(s.code().unwrap_or(1)),

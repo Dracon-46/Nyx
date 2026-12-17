@@ -89,7 +89,20 @@ fn is_generic(f: &FnDef) -> bool {
     f.params.iter().any(|(_, t)| t.is_none())
 }
 
-const BUILTINS: [&str; 7] = ["print", "int", "float", "len", "str", "ord", "chr"];
+const BUILTINS: [&str; 12] = [
+    "print",
+    "int",
+    "float",
+    "len",
+    "str",
+    "ord",
+    "chr",
+    "read_file",
+    "write_file",
+    "args",
+    "exit",
+    "run",
+];
 
 /// Nomes que uma struct não pode ter: os tipos que já existem.
 const TYPE_NAMES: [&str; 6] = ["int", "float", "bool", "str", "list", "dict"];
@@ -981,6 +994,35 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Ok(Type::Unit)
+            }
+            // (tipos dos argumentos, tipo do resultado)
+            "read_file" | "write_file" | "args" | "exit" | "run" => {
+                let (params, ret): (&[Type], Type) = match name {
+                    "read_file" => (&[Type::Str], Type::Str),
+                    "write_file" => (&[Type::Str, Type::Str], Type::Unit),
+                    "args" => (&[], Type::list_of(Type::Str)),
+                    "exit" => (&[Type::I64], Type::Unit),
+                    _ => (&[Type::Str], Type::I64), // run
+                };
+                if args.len() != params.len() {
+                    return Err(err(format!(
+                        "'{}' recebe {} argumento(s), mas recebeu {}",
+                        name,
+                        params.len(),
+                        args.len()
+                    )));
+                }
+                for (a, want) in args.iter().zip(params) {
+                    let t = self.expr(a)?;
+                    if t != *want {
+                        return Err(CompileError::new(
+                            a.line,
+                            a.col,
+                            format!("'{}' precisa de {} aqui, mas recebeu {}", name, want, t),
+                        ));
+                    }
+                }
+                Ok(ret)
             }
             "int" | "float" | "len" | "str" | "ord" | "chr" => {
                 if args.len() != 1 {

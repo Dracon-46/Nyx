@@ -18,6 +18,10 @@
  *
  * Na v0, a memória dos textos, listas e dicionários novos não é liberada.
  */
+/* No Windows, o C da Microsoft chama fopen de inseguro e sugere fopen_s, que
+ * só existe lá. fopen é o padrão do C e é usado com cuidado aqui. */
+#define WIN32_LEAN_AND_MEAN
+#define _CRT_SECURE_NO_WARNINGS
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -25,6 +29,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <sys/wait.h>
+#endif
 
 typedef struct {
     const char *p;
@@ -258,6 +268,140 @@ _Bool nyx_str_contains(const char *p, int64_t n, const char *q, int64_t m) {
     for (int64_t i = 0; i + m <= n; i++)
         if (p[i] == q[0] && memcmp(p + i, q, (size_t)m) == 0) return 1;
     return 0;
+}
+
+/* ---------- programa, arquivos e comandos ---------- */
+
+static int nyx_argc;
+static char **nyx_argv;
+
+#ifdef _WIN32
+/* O Windows guarda textos do sistema em UTF-16 ("largos"). A Nyx usa UTF-8,
+ * então argumentos, caminhos e comandos são convertidos nos dois sentidos. */
+static wchar_t *para_largo(const char *s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    wchar_t *w = aloca((size_t)n * sizeof(wchar_t));
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
+    return w;
+}
+
+static char *para_utf8(const wchar_t *w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    char *s = aloca((size_t)n);
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL);
+    return s;
+}
+#endif
+
+/* Chamada no começo do main gerado, para args() achar os argumentos. */
+void nyx_init(int argc, char **argv) {
+    nyx_argc = argc;
+    nyx_argv = argv;
+#ifdef _WIN32
+    /* o argv do C no Windows não vem em UTF-8; pega a versão UTF-16 */
+    int n;
+    wchar_t **largos = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (largos) {
+        nyx_argc = n;
+        nyx_argv = aloca((size_t)n * sizeof(char *));
+        for (int i = 0; i < n; i++) nyx_argv[i] = para_utf8(largos[i]);
+        LocalFree(largos);
+    }
+#endif
+}
+
+/* fopen e system com caminhos e comandos em UTF-8, em qualquer sistema. */
+static FILE *abre(const char *caminho, const char *modo) {
+#ifdef _WIN32
+    wchar_t *c = para_largo(caminho), *m = para_largo(modo);
+    FILE *f = _wfopen(c, m);
+    free(c);
+    free(m);
+    return f;
+#else
+    return fopen(caminho, modo);
+#endif
+}
+
+static int roda(const char *cmd) {
+#ifdef _WIN32
+    wchar_t *c = para_largo(cmd);
+    int r = _wsystem(c);
+    free(c);
+    return r;
+#else
+    int r = system(cmd);
+    /* no Linux e no macOS, system() junta o código com outras informações */
+    if (r != -1 && WIFEXITED(r)) r = WEXITSTATUS(r);
+    return r;
+#endif
+}
+
+/* args(): os argumentos da linha de comando, sem o nome do programa. Os
+ * textos apontam direto para a memória do sistema (não copia). */
+NyxList *nyx_args(void) {
+    int64_t n = nyx_argc > 1 ? nyx_argc - 1 : 0;
+    NyxList *l = nyx_list_new(sizeof(NyxStr), n);
+    for (int64_t i = 0; i < n; i++) {
+        NyxStr s = {nyx_argv[i + 1], (int64_t)strlen(nyx_argv[i + 1])};
+        memcpy(l->dados + i * (int64_t)sizeof(NyxStr), &s, sizeof s);
+    }
+    return l;
+}
+
+/* Texto da Nyx -> texto do C (com \0 no fim), para fopen e system. */
+static char *texto_c(const char *p, int64_t n) {
+    char *c = aloca((size_t)n + 1);
+    if (n) memcpy(c, p, (size_t)n);
+    c[n] = 0;
+    return c;
+}
+
+/* read_file(caminho): o arquivo inteiro, como texto. */
+void nyx_read_file(const char *p, int64_t n, int64_t linha, NyxStr *out) {
+    char *caminho = texto_c(p, n);
+    FILE *f = abre(caminho, "rb");
+    if (!f) nyx_falha(linha, "não consegui abrir o arquivo '%s'", caminho);
+    size_t cap = 4096, tam = 0;
+    char *buf = aloca(cap);
+    for (;;) {
+        size_t lidos = fread(buf + tam, 1, cap - tam, f);
+        tam += lidos;
+        if (tam < cap) break;
+        cap *= 2;
+        buf = realloc(buf, cap);
+        if (!buf) nyx_falha(linha, "memória esgotada lendo '%s'", caminho);
+    }
+    if (ferror(f)) nyx_falha(linha, "erro lendo o arquivo '%s'", caminho);
+    fclose(f);
+    free(caminho);
+    out->p = buf;
+    out->n = (int64_t)tam;
+}
+
+/* write_file(caminho, texto): cria ou substitui o arquivo. */
+void nyx_write_file(const char *p, int64_t n, const char *q, int64_t m, int64_t linha) {
+    char *caminho = texto_c(p, n);
+    FILE *f = abre(caminho, "wb");
+    if (!f) nyx_falha(linha, "não consegui criar o arquivo '%s'", caminho);
+    if (fwrite(q, 1, (size_t)m, f) != (size_t)m || fclose(f) != 0)
+        nyx_falha(linha, "erro gravando o arquivo '%s'", caminho);
+    free(caminho);
+}
+
+/* exit(código) */
+_Noreturn void nyx_exit(int64_t codigo) {
+    fflush(stdout);
+    exit((int)codigo);
+}
+
+/* run(comando): roda no terminal do sistema e devolve o código de saída. */
+int64_t nyx_run(const char *p, int64_t n) {
+    char *cmd = texto_c(p, n);
+    fflush(stdout); /* o que já foi impresso sai antes da saída do comando */
+    int r = roda(cmd);
+    free(cmd);
+    return r;
 }
 
 /* ---------- impressão ---------- */

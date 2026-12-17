@@ -114,6 +114,12 @@ declare void @nyx_print_abre()
 declare void @nyx_print_fecha()
 declare void @nyx_print_virgula()
 declare void @nyx_print_repr_str(ptr, i64)
+declare void @nyx_init(i32, ptr)
+declare ptr @nyx_args()
+declare void @nyx_read_file(ptr, i64, i64, ptr)
+declare void @nyx_write_file(ptr, i64, ptr, i64, i64)
+declare void @nyx_exit(i64) noreturn
+declare i64 @nyx_run(ptr, i64)
 declare void @nyx_print_abre_chave()
 declare void @nyx_print_fecha_chave()
 declare void @nyx_print_dois_pontos()
@@ -666,8 +672,10 @@ impl<'a> Gen<'a> {
     fn main_function(&mut self, stmts: &[Stmt]) {
         self.ret_ty = Type::Unit;
         self.is_main = true;
-        self.out.push_str("define i32 @main() {\n");
+        self.out
+            .push_str("define i32 @main(i32 %argc, ptr %argv) {\n");
         self.setup_locals(MAIN, &[]);
+        self.emit("call void @nyx_init(i32 %argc, ptr %argv)");
         self.block(stmts);
         if !self.terminated {
             self.terminate("ret i32 0");
@@ -1918,6 +1926,35 @@ impl<'a> Gen<'a> {
             "int" | "float" | "len" | "str" | "ord" | "chr" => {
                 let v = self.expr(&args[0]);
                 self.builtin(name, v, ty, line)
+            }
+            "read_file" | "write_file" | "args" | "exit" | "run" => {
+                let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
+                // textos vão como dois valores: endereço e tamanho
+                let mut parts = Vec::new();
+                for v in &vals {
+                    if v.ty == Type::Str {
+                        let (p, n) = self.str_parts(v);
+                        parts.push(format!("ptr {}", p));
+                        parts.push(format!("i64 {}", n));
+                    } else {
+                        parts.push(format!("i64 {}", v.op));
+                    }
+                }
+                if matches!(name, "read_file" | "write_file") {
+                    parts.push(format!("i64 {}", line));
+                }
+                let t = self.new_tmp();
+                let call = format!("@nyx_{}({}", name, parts.join(", "));
+                match name {
+                    "read_file" => {
+                        self.emit(&format!("call void {}, ptr %nyx.tmp)", call));
+                        self.emit(&format!("{} = load %nyx.str, ptr %nyx.tmp", t));
+                    }
+                    "args" => self.emit(&format!("{} = call ptr {})", t, call)),
+                    "run" => self.emit(&format!("{} = call i64 {})", t, call)),
+                    _ => self.emit(&format!("call void {})", call)),
+                }
+                Val { op: t, ty }
             }
             _ if self.checked.structs.iter().any(|s| s.name == name) => {
                 self.construct(name, args, ty)
