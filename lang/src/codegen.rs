@@ -2045,6 +2045,47 @@ impl<'a> Gen<'a> {
             }
             _ => coll = Some(self.expr(iter)),
         }
+        // for ch in texto: o texto não muda, então o laço é um range de 0 a
+        // len(s) (que pode usar o laço rápido, com acumuladores conferidos
+        // uma vez só); o laço abre o texto uma vez (veja laco)
+        if let Some(c) = &coll
+            && c.ty == Type::Str
+            && self.rapido.is_none()
+        {
+            let n = self.new_tmp();
+            self.emit(&format!(
+                "{} = call i64 @nyx_texto_tam(%nyx.str {})",
+                n, c.op
+            ));
+            range = Some(("0".to_string(), n.clone(), "1".to_string()));
+            // a variável do laço rápido é o índice, que o corpo não vê
+            if let Some(plano) = self.planeja("#indice", body, true) {
+                let (ok, listas) = self.confere_rapido(&plano, "0", &n, None, Vec::new());
+                let rapido_l = self.new_label("laco_rapido");
+                let lento_l = self.new_label("laco_lento");
+                let fim = self.new_label("fim_laco");
+                self.terminate(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    ok, rapido_l, lento_l
+                ));
+                self.start_block(&rapido_l);
+                self.rapido = Some(Rapido {
+                    var: "#indice".to_string(),
+                    plano,
+                    listas,
+                });
+                self.laco(var, range.clone(), coll.clone(), body, true);
+                self.rapido = None;
+                self.branch_to(&fim);
+                self.start_block(&lento_l);
+                self.laco(var, range, coll, body, false);
+                self.branch_to(&fim);
+                self.start_block(&fim);
+                return;
+            }
+            self.laco(var, range, coll, body, false);
+            return;
+        }
         // Duas voltas ao mesmo tempo (veja intercala.rs): range de passo 1.
         if let Some((a, b, _)) = &range
             && matches!(&iter.kind, ExprKind::Call(_, args) if args.len() <= 2)
@@ -2290,6 +2331,19 @@ impl<'a> Gen<'a> {
             Some((a, _, s)) => (a.clone(), s.clone()),
             None => ("0".to_string(), "1".to_string()),
         };
+        // texto: aberto uma vez, antes do laço (a forma curta vai para buf)
+        let bytes_texto = match &coll {
+            Some(c) if c.ty == Type::Str => {
+                let buf = self.nova_local(&Type::I64);
+                let p = self.new_tmp();
+                self.emit(&format!(
+                    "{} = call ptr @nyx_texto_abre(%nyx.str {}, ptr {})",
+                    p, c.op, buf
+                ));
+                Some(p)
+            }
+            _ => None,
+        };
         let pre = self.cur_block.clone();
         self.terminate(&format!("br label %{}", test));
         self.start_block(&test);
@@ -2345,11 +2399,15 @@ impl<'a> Gen<'a> {
                 let x = self.new_tmp();
                 match &c.ty {
                     Type::Str => {
-                        let b = self.new_tmp();
+                        // 0 <= i < len(s): o byte existe
+                        let p = bytes_texto.clone().expect("texto aberto antes do laço");
+                        let (q, b8, b) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
                         self.emit(&format!(
-                            "{} = call i64 @nyx_texto_byte(%nyx.str {}, i64 {})",
-                            b, c.op, i
+                            "{} = getelementptr inbounds i8, ptr {}, i64 {}",
+                            q, p, i
                         ));
+                        self.emit(&format!("{} = load i8, ptr {}", b8, q));
+                        self.emit(&format!("{} = zext i8 {} to i64", b, b8));
                         self.emit(&format!("{} = call %nyx.str @nyx_texto_um(i64 {})", x, b));
                     }
                     Type::Dict(..) => {
@@ -4520,12 +4578,15 @@ impl<'a> Gen<'a> {
     fn call(&mut self, id: usize, line: usize, name: &str, args: &[Expr], ty: Type) -> Val {
         match name {
             "print" => {
-                for (i, a) in args.iter().enumerate() {
+                // primeiro calcula todos os argumentos, depois imprime (como
+                // no Python): em print(f(), g()), se g também imprime, a
+                // linha de g sai antes desta
+                let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
+                for (i, v) in vals.iter().enumerate() {
                     if i > 0 {
                         self.emit("call void @nyx_print_sep()");
                     }
-                    let v = self.expr(a);
-                    self.print_value(&v, false);
+                    self.print_value(v, false);
                 }
                 self.emit("call void @nyx_print_end()");
                 Val {

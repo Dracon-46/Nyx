@@ -403,7 +403,7 @@ match t:
 
 | Função       | O que faz                                                    |
 |--------------|--------------------------------------------------------------|
-| `print(...)` | mostra os valores separados por espaço e pula linha          |
+| `print(...)` | calcula todos os valores e depois os mostra, separados por espaço, e pula linha |
 | `int(x)`     | `float` → `int` (corta as casas) ou `str` → `int` (`int("42")`) |
 | `float(x)`   | `int` → `float` ou `str` → `float` (`float("2.5")`)          |
 | `str(x)`     | `int`, `float` ou `bool` → `str` (`str(42)` = `"42"`)        |
