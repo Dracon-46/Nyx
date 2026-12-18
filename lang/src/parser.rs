@@ -656,7 +656,7 @@ impl Parser {
     fn expr(&mut self) -> PResult<Expr> {
         self.aninhado += 1;
         if self.aninhado > ANINHADO_MAX {
-            return Err(self.err_here(&format!(
+            return Err(self.err_here(format!(
                 "expressão aninhada demais (mais de {} níveis de parênteses, argumentos ou índices)",
                 ANINHADO_MAX
             )));
