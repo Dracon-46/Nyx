@@ -48,22 +48,26 @@ fora):
 
 | Programa    | O que mede                          | C -O2 | C native | Nyx     |
 |-------------|-------------------------------------|------:|---------:|--------:|
-| `fib`       | recursão (`fib(40)`)                |   262 |      262 |  **12** |
-| `arvores`   | alocar árvores binárias             |   124 |      117 |  **25** |
-| `laco`      | laço com conta simples              |    98 |       64 |  **61** |
-| `crivo`     | crivo de Eratóstenes (50 milhões)   |   332 |      326 | **326** |
-| `matriz`    | multiplicar matrizes de float       |    17 |       14 |  **14** |
-| `fannkuch`  | permutações em listas pequenas      |   149 |      156 |     158 |
-| `mandel`    | Mandelbrot (float)                  |   222 |      113 |     120 |
-| `quicksort` | ordenar 3 milhões de ints           |   240 |      225 |     242 |
-| `espectral` | spectral-norm (float, funções)      |   154 |      154 |     156 |
-| `textos`    | juntar textos e percorrer letras    |    20 |       19 |      22 |
-| `collatz`   | desvios difíceis de prever          |   419 |      420 | **405** |
-| `dict_int`  | dicionário com chaves int           |    71 |       73 |  **50** |
-| `palavras`  | dicionário com chaves de texto      |    23 |       22 |      24 |
+| `fib`       | recursão (`fib(40)`)                |   257 |      259 |  **12** |
+| `arvores`   | alocar árvores binárias             |   127 |      124 |  **29** |
+| `laco`      | laço com conta simples              |    99 |       64 |  **61** |
+| `crivo`     | crivo de Eratóstenes (50 milhões)   |   365 |      362 |     362 |
+| `matriz`    | multiplicar matrizes de float       |    17 |       14 |      14 |
+| `fannkuch`  | permutações em listas pequenas      |   150 |      159 |     152 |
+| `mandel`    | Mandelbrot (float)                  |   228 |      116 |     115 |
+| `quicksort` | ordenar 3 milhões de ints           |   212 |      213 |     226 |
+| `espectral` | spectral-norm (float, funções)      |   156 |      155 |     155 |
+| `textos`    | juntar textos e percorrer letras    |    19 |       19 |      20 |
+| `collatz`   | desvios difíceis de prever          |   420 |      424 | **406** |
+| `dict_int`  | dicionário com chaves int           |    77 |       77 |  **58** |
+| `palavras`  | dicionário com chaves de texto      |    19 |       19 |      20 |
 
-Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
-que falta. Os dicionários da Nyx usam um hash com chave secreta sorteada a
+Em negrito, onde a Nyx é pelo menos 3% mais rápida que o melhor dos dois C;
+o resto é o trabalho que falta. Em escala (`pesado.sh`, uns 20 s cada), o
+`laco` perde para o C -O2 (22,6 s contra 20,0 s): com 40 bilhões de voltas,
+o índice não cabe em 32 bits, e o laço vetorizado com int de 64 bits (sem
+AVX-512) fica mais lento que o escalar; e o `quicksort` paga as conferências
+de índice que o C não faz (6%). Os dicionários da Nyx usam um hash com chave secreta sorteada a
 cada execução e passam para o SipHash se uma busca for longe demais; assim
 ninguém consegue escolher chaves que colidem (ataque HashDoS). O C do teste
 usa um hash simples, sem essa proteção.
