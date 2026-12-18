@@ -228,6 +228,7 @@ declare i64 @llvm.smax.i64(i64, i64)
 declare i64 @llvm.smin.i64(i64, i64)
 declare double @llvm.pow.f64(double, double)
 declare double @llvm.floor.f64(double)
+declare double @llvm.fmuladd.f64(double, double, double)
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
@@ -3707,9 +3708,72 @@ impl<'a> Gen<'a> {
         if matches!(op, And | Or) {
             return self.short_circuit(op, l, r);
         }
+        if ty == Type::F64
+            && matches!(op, Add | Sub)
+            && let Some(v) = self.fmuladd(op, l, r)
+        {
+            return v;
+        }
         let a = self.expr(l);
         let b = self.expr(r);
         self.binary_vals(op, a, b, ty, line)
+    }
+
+    /// `x * y + c`, `c + x * y`, `x * y - c` e `c - x * y` com float viram
+    /// @llvm.fmuladd, que o LLVM faz numa instrução só (FMA) quando o
+    /// processador tem: como o clang faz com o C. Juntar aqui, e não só com
+    /// a marca `contract`, importa quando o produto aparece duas vezes
+    /// (`zr * zr + zi * zi` e `zr * zr - zi * zi`, em bench/mandel): o
+    /// LLVM calcularia o produto uma vez só e não juntaria mais nada. As
+    /// partes são calculadas na ordem em que estão escritas.
+    fn fmuladd<'e>(&mut self, op: BinOp, l: &'e Expr, r: &'e Expr) -> Option<Val> {
+        fn produto<'e>(g: &Gen, e: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+            match &e.kind {
+                ExprKind::Binary(BinOp::Mul, x, y)
+                    if g.ty_of(x) == Type::F64 && g.ty_of(y) == Type::F64 =>
+                {
+                    Some((x, y))
+                }
+                _ => None,
+            }
+        }
+        let (x, y, c, c_primeiro) = if let Some((x, y)) = produto(self, l) {
+            (x, y, r, false)
+        } else if let Some((x, y)) = produto(self, r) {
+            (x, y, l, true)
+        } else {
+            return None;
+        };
+        if self.ty_of(c) != Type::F64 {
+            return None;
+        }
+        let cv = if c_primeiro { Some(self.expr(c).op) } else { None };
+        let mut xv = self.expr(x).op;
+        let yv = self.expr(y).op;
+        let mut cv = match cv {
+            Some(v) => v,
+            None => self.expr(c).op,
+        };
+        // trocar o sinal é exato: x*y - c = x*y + (-c); c - x*y = (-x)*y + c
+        if op == BinOp::Sub {
+            let t = self.new_tmp();
+            if c_primeiro {
+                self.emit(&format!("{} = fneg double {}", t, xv));
+                xv = t;
+            } else {
+                self.emit(&format!("{} = fneg double {}", t, cv));
+                cv = t;
+            }
+        }
+        let t = self.new_tmp();
+        self.emit(&format!(
+            "{} = call contract double @llvm.fmuladd.f64(double {}, double {}, double {})",
+            t, xv, yv, cv
+        ));
+        Some(Val {
+            op: t,
+            ty: Type::F64,
+        })
     }
 
     /// Conta entre dois valores já calculados (usada também por `l[i] += v`).
