@@ -694,7 +694,12 @@ impl Parser {
             self.altura.resize(id + 1, 1);
         }
         self.altura[id] = h;
-        Expr { id, kind, line, col }
+        Expr {
+            id,
+            kind,
+            line,
+            col,
+        }
     }
 
     fn or_expr(&mut self) -> PResult<Expr> {

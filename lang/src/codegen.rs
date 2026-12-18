@@ -4652,7 +4652,10 @@ impl<'a> Gen<'a> {
                 // raiz de um negativo dá nan, como manda o IEEE
                 let v = self.expr(&args[0]);
                 let t = self.new_tmp();
-                self.emit(&format!("{} = call double @llvm.sqrt.f64(double {})", t, v.op));
+                self.emit(&format!(
+                    "{} = call double @llvm.sqrt.f64(double {})",
+                    t, v.op
+                ));
                 Val { op: t, ty }
             }
             "byte" => {
