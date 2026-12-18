@@ -1022,7 +1022,7 @@ struct Contagem<'b> {
 
 /// O que vale dentro da cópia rápida de um laço.
 struct Rapido {
-    /// a variável do laço, que fica em [0, 2^31)
+    /// a variável do laço, que fica em [0, plano.contador_max]
     var: String,
     plano: Plano,
     /// por acesso (chave de rapido.rs): o endereço dos itens da lista e a
@@ -1767,7 +1767,7 @@ impl<'a> Gen<'a> {
         self.branch_to(&passo);
         self.start_block(&passo);
         if rapido {
-            // i < fim <= 2^31: i + 1 cabe
+            // i < fim <= contador_max + 1 <= 2^62 + 1: i + 1 cabe
             self.emit(&format!("{} = add nsw i64 {}, 1", i2, i));
             self.terminate(&format!("br label %{}", test));
         } else if range.is_some() {
@@ -1816,8 +1816,8 @@ impl<'a> Gen<'a> {
     }
 
     /// while que é um contador (veja rapido::contador_while): `fim` e `passo`
-    /// são calculados uma vez; se o contador fica em [0, 2^31) e o passo em
-    /// [1, 2^31], roda a cópia rápida, sem conferir o `v += passo` nem o que o
+    /// são calculados uma vez; se o contador fica em [0, contador_max] e o
+    /// passo em [1, 2^31], roda a cópia rápida, sem conferir o `v += passo` nem o que o
     /// plano provou. Senão, o while comum. No fim, v tem o mesmo valor que
     /// teria no while comum: o primeiro que não passou na condição (ou o da
     /// volta em que um break saiu).
@@ -1878,7 +1878,7 @@ impl<'a> Gen<'a> {
         self.loops.pop();
         self.branch_to(&passo);
         self.start_block(&passo);
-        // i < b <= 2^31 e passo <= 2^31: i + passo cabe
+        // i < b <= 2^62 + 1 e passo <= 2^31: i + passo cabe
         self.emit(&format!("{} = add nsw i64 {}, {}", i2, i, s));
         self.terminate(&format!("br label %{}", test));
         self.start_block(&sai);
@@ -1911,11 +1911,11 @@ impl<'a> Gen<'a> {
         passo: Option<&str>,
         mut conds: Vec<String>,
     ) -> (String, HashMap<String, (String, Option<String>)>) {
-        // tem volta, e o contador fica em [0, 2^31)
+        // tem volta, e o contador fica em [0, contador_max]
         for c in [
             format!("icmp slt i64 {}, {}", a, b),
             format!("icmp sge i64 {}, 0", a),
-            format!("icmp sle i64 {}, {}", b, rapido::CONTADOR_MAX + 1),
+            format!("icmp sle i64 {}, {}", b, plano.contador_max + 1),
         ] {
             let t = self.new_tmp();
             self.emit(&format!("{} = {}", t, c));
@@ -2370,7 +2370,7 @@ impl<'a> Gen<'a> {
     fn sem_conferir(&self, e: &Expr) -> bool {
         self.rapido
             .as_ref()
-            .is_some_and(|r| rapido::faixa(e, &r.var).is_some())
+            .is_some_and(|r| rapido::faixa(e, &r.var, r.plano.contador_max).is_some())
     }
 
     /// Valor i1: o valor do match combina com este padrão?
