@@ -1,0 +1,40 @@
+# Contar num dicionário com uma busca só; o resultado tem que ser o mesmo
+# de fazer as buscas uma a uma.
+palavras = ["a", "b", "a", "c", "b", "a"]
+conta: dict[str, int] = {}
+for w in palavras:
+    if w in conta:
+        conta[w] += 1
+    else:
+        conta[w] = 1
+print(conta)
+# o contrário, com not in
+outra: dict[str, int] = {}
+for w in palavras:
+    if w not in outra:
+        outra[w] = 10
+    else:
+        outra[w] -= 1
+print(outra)
+# d[k] = d.get(k, x) + e
+n: dict[int, int] = {}
+base = 100
+for i in range(20):
+    n[i % 3] = n.get(i % 3, base) + i
+print(n)
+f: dict[int, float] = {}
+for i in range(6):
+    f[i % 2] = f.get(i % 2, 0.5) * 2.0
+print(f)
+t: dict[int, str] = {}
+for i in range(5):
+    t[i % 2] = t.get(i % 2, ">") + str(i)
+print(t)
+# outro nome para o mesmo dicionário: aqui não pode usar o atalho
+mesmo = conta
+for w in ["z", "z"]:
+    if w in conta:
+        conta[w] += len(mesmo)
+    else:
+        conta[w] = len(mesmo)
+print(conta)

@@ -1,0 +1,8 @@
+d: dict[str, int] = {}
+d["x"] = 9223372036854775806
+for w in ["x", "x"]:
+    if w in d:
+        d[w] += 1
+    else:
+        d[w] = 1
+print(d)

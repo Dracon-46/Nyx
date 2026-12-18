@@ -166,6 +166,8 @@ declare i64 @nyx_str_to_i64(ptr, i64, i64)
 declare double @nyx_str_to_f64(ptr, i64, i64)
 declare i64 @nyx_ord(ptr, i64, i64)
 declare void @nyx_chr(i64, i64, ptr)
+; chr() de 0 a 127: cada byte é ele mesmo (veja \"chr\" em builtin)
+@nyx.ascii = private unnamed_addr constant [128 x i8] c\"\\00\\01\\02\\03\\04\\05\\06\\07\\08\\09\\0A\\0B\\0C\\0D\\0E\\0F\\10\\11\\12\\13\\14\\15\\16\\17\\18\\19\\1A\\1B\\1C\\1D\\1E\\1F\\20\\21\\22\\23\\24\\25\\26\\27\\28\\29\\2A\\2B\\2C\\2D\\2E\\2F\\30\\31\\32\\33\\34\\35\\36\\37\\38\\39\\3A\\3B\\3C\\3D\\3E\\3F\\40\\41\\42\\43\\44\\45\\46\\47\\48\\49\\4A\\4B\\4C\\4D\\4E\\4F\\50\\51\\52\\53\\54\\55\\56\\57\\58\\59\\5A\\5B\\5C\\5D\\5E\\5F\\60\\61\\62\\63\\64\\65\\66\\67\\68\\69\\6A\\6B\\6C\\6D\\6E\\6F\\70\\71\\72\\73\\74\\75\\76\\77\\78\\79\\7A\\7B\\7C\\7D\\7E\\7F\"
 declare void @nyx_erro_indice(i64, i64, i64) noreturn cold
 declare void @nyx_erro_indice_lista(i64, i64, i64) noreturn cold
 declare void @nyx_erro_pop_vazia(i64) noreturn cold
@@ -828,6 +830,16 @@ fn expr_calls(e: &Expr, name: &str, targets: &Targets) -> bool {
 /// variáveis int, + - * e / % por um número fixo que não é 0 nem -1. Todas as
 /// contas na mesma linha (`linha`), para o erro de estouro mostrar a linha
 /// certa. `nos` conta as contas, para não calcular demais à toa.
+/// Valor que não custa nada e não pode dar erro: número, texto, bool ou
+/// variável (que não seja o dicionário `dn`).
+fn valor_simples(e: &Expr, dn: &str) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+        ExprKind::Var(n) => n != dn,
+        _ => false,
+    }
+}
+
 fn conta_sem_parar(
     e: &Expr,
     linha: usize,
@@ -996,6 +1008,16 @@ struct Gen<'a> {
 struct Posicao {
     op: String,
     fim: &'static str,
+}
+
+/// `if k in d: d[k] op= soma else: d[k] = inicio` (veja Gen::contagem).
+struct Contagem<'b> {
+    dict: &'b Expr,
+    chave: &'b Expr,
+    op: BinOp,
+    soma: &'b Expr,
+    linha_soma: usize,
+    inicio: &'b Expr,
 }
 
 /// O que vale dentro da cópia rápida de um laço.
@@ -1230,6 +1252,13 @@ impl<'a> Gen<'a> {
             StmtKind::Match { value, cases } => self.match_stmt(value, cases),
             StmtKind::For { var, iter, body } => self.for_stmt(var, iter, body, s.line),
             StmtKind::Pass => {}
+            StmtKind::If {
+                branches,
+                else_body,
+            } if self.contagem(branches, else_body).is_some() => {
+                let c = self.contagem(branches, else_body).unwrap();
+                self.gera_contagem(c);
+            }
             StmtKind::If {
                 branches,
                 else_body,
@@ -2705,6 +2734,39 @@ impl<'a> Gen<'a> {
         line: usize,
     ) {
         let lt = llty(vt);
+        // d[k] = d.get(k, x) + e: uma busca só (veja dict_poe)
+        if op.is_none()
+            && let ExprKind::Var(dn) = &target.kind
+            && let ExprKind::Binary(bop @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r) =
+                &value.kind
+            && let ExprKind::Method(obj, m, args) = &l.kind
+            && m == "get"
+            && args.len() == 2
+            && matches!(&obj.kind, ExprKind::Var(n) if n == dn)
+            && rapido::chave(&args[0]) == rapido::chave(index)
+            && self.sem_efeito(index, dn)
+            && self.sem_efeito(r, dn)
+            && valor_simples(&args[1], dn)
+        {
+            let d = self.expr(target);
+            let k = self.expr(index);
+            let (slot, novo) = self.dict_poe(&d.op, &k);
+            let x = self.expr(&args[1]);
+            let (atual, old) = (self.new_tmp(), self.new_tmp());
+            self.emit(&format!("{} = load {}, ptr {}", atual, lt, slot));
+            self.emit(&format!(
+                "{} = select i1 {}, {} {}, {} {}",
+                old, novo, lt, x.op, lt, atual
+            ));
+            let old = Val {
+                op: old,
+                ty: vt.clone(),
+            };
+            let v = self.expr(r);
+            let new = self.binary_vals(*bop, old, v, vt.clone(), line);
+            self.emit(&format!("store {} {}, ptr {}", lt, new.op, slot));
+            return;
+        }
         let (d, k, new) = match op {
             None => {
                 let v = self.expr(value);
@@ -2729,6 +2791,145 @@ impl<'a> Gen<'a> {
         };
         let slot = self.dict_call("put", &d.op, &k, None);
         self.emit(&format!("store {} {}, ptr {}", lt, new.op, slot));
+    }
+
+    /// Põe a chave k no dicionário d (com valor zerado, se ela não existia) e
+    /// devolve o endereço do valor e um i1 que diz se a chave é nova. Nova é
+    /// quando o tamanho (primeiro campo do dicionário) mudou.
+    fn dict_poe(&mut self, d: &str, k: &Val) -> (String, String) {
+        let (n0, n1, novo) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
+        self.emit(&format!("{} = load i64, ptr {}", n0, d));
+        let slot = self.dict_call("put", d, k, None);
+        self.emit(&format!("{} = load i64, ptr {}", n1, d));
+        self.emit(&format!("{} = icmp ne i64 {}, {}", novo, n0, n1));
+        (slot, novo)
+    }
+
+    /// A conta pode ser feita antes ou depois de pôr uma chave nova no
+    /// dicionário `dn` sem mudar nada que o programa veja? Sem chamadas (que
+    /// podem fazer qualquer coisa), sem citar `dn` e sem ler dicionário
+    /// nenhum (outra variável pode ser o mesmo dicionário). Se a conta parar
+    /// o programa com erro, pára do mesmo jeito: a chave posta a mais não
+    /// aparece em lugar nenhum.
+    fn sem_efeito(&self, e: &Expr, dn: &str) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+            ExprKind::Var(n) => n != dn,
+            ExprKind::Unary(_, x) | ExprKind::Field(x, _) => self.sem_efeito(x, dn),
+            ExprKind::Binary(op, l, r) => {
+                !matches!(op, BinOp::In | BinOp::NotIn)
+                    && self.sem_efeito(l, dn)
+                    && self.sem_efeito(r, dn)
+            }
+            ExprKind::Index(b, i) => {
+                !matches!(self.ty_of(b), Type::Dict(..))
+                    && self.sem_efeito(b, dn)
+                    && self.sem_efeito(i, dn)
+            }
+            _ => false,
+        }
+    }
+
+    /// `if k in d: d[k] op= v1` com `else: d[k] = v2` (ou o contrário, com
+    /// `not in`): o jeito de contar. Devolve as partes, se for esse o caso e
+    /// as contas puderem ir para depois de pôr a chave (sem_efeito).
+    fn contagem<'b>(
+        &self,
+        branches: &'b [(Expr, Vec<Stmt>)],
+        else_body: &'b Option<Vec<Stmt>>,
+    ) -> Option<Contagem<'b>> {
+        let [(cond, corpo)] = branches else {
+            return None;
+        };
+        let senao = else_body.as_ref()?;
+        let ExprKind::Binary(op @ (BinOp::In | BinOp::NotIn), k, dv) = &cond.kind else {
+            return None;
+        };
+        let ExprKind::Var(dn) = &dv.kind else {
+            return None;
+        };
+        if !matches!(self.vars.get(dn).map(|v| &v.1), Some(Type::Dict(..))) {
+            return None;
+        }
+        let (existe, nova) = if *op == BinOp::In {
+            (corpo, senao)
+        } else {
+            (senao, corpo)
+        };
+        let atrib = |b: &'b [Stmt]| match b {
+            [
+                Stmt {
+                    kind:
+                        StmtKind::IndexAssign {
+                            target,
+                            index,
+                            op,
+                            value,
+                        },
+                    line,
+                    ..
+                },
+            ] if matches!(&target.kind, ExprKind::Var(n) if n == dn)
+                && rapido::chave(index) == rapido::chave(k) =>
+            {
+                Some((*op, value, *line))
+            }
+            _ => None,
+        };
+        let (Some(op1), v1, linha1) = atrib(existe)? else {
+            return None;
+        };
+        let (None, v2, _) = atrib(nova)? else {
+            return None;
+        };
+        if !self.sem_efeito(k, dn) || !self.sem_efeito(v1, dn) || !self.sem_efeito(v2, dn) {
+            return None;
+        }
+        Some(Contagem {
+            dict: dv,
+            chave: k,
+            op: op1,
+            soma: v1,
+            linha_soma: linha1,
+            inicio: v2,
+        })
+    }
+
+    /// Gera a contagem com uma busca só: põe a chave (dict_poe) e, se ela é
+    /// nova, guarda o valor inicial; se não, faz a conta no valor que já tinha.
+    fn gera_contagem(&mut self, c: Contagem) {
+        let Type::Dict(_, vt) = self.ty_of(c.dict) else {
+            unreachable!("contagem só aceita dicionário")
+        };
+        let lt = llty(&vt);
+        let d = self.expr(c.dict);
+        let k = self.expr(c.chave);
+        let (slot, novo) = self.dict_poe(&d.op, &k);
+        let (nova_l, existe_l, fim) = (
+            self.new_label("chave_nova"),
+            self.new_label("chave_existe"),
+            self.new_label("fim_contagem"),
+        );
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            novo, nova_l, existe_l
+        ));
+        self.start_block(&nova_l);
+        let v = self.expr(c.inicio);
+        self.emit(&format!("store {} {}, ptr {}", lt, v.op, slot));
+        self.branch_to(&fim);
+        self.start_block(&existe_l);
+        let old = self.new_tmp();
+        self.emit(&format!("{} = load {}, ptr {}", old, lt, slot));
+        let old = Val {
+            op: old,
+            ty: (*vt).clone(),
+        };
+        let v = self.expr(c.soma);
+        let new = self.binary_vals(c.op, old, v, (*vt).clone(), c.linha_soma);
+        self.emit(&format!("store {} {}, ptr {}", lt, new.op, slot));
+        self.branch_to(&fim);
+        self.start_block(&fim);
     }
 
     /// d.get(k, padrão), d.keys(), d.values()
@@ -3319,11 +3520,44 @@ impl<'a> Gen<'a> {
                 ));
             }
             ("chr", _) => {
+                // ASCII (0 a 127): aponta para a tabela fixa @nyx.ascii, sem
+                // chamar o runtime. O resto vai para o runtime, que monta o
+                // UTF-8 ou para o programa se o número não for caractere.
+                let (asc, p, s1, s2) = (
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                );
+                let (l_asc, l_rt, l_fim) = (
+                    self.new_label("chr_ascii"),
+                    self.new_label("chr_runtime"),
+                    self.new_label("chr_fim"),
+                );
+                self.emit(&format!("{} = icmp ult i64 {}, 128", asc, v.op));
+                self.terminate(&format!("br i1 {}, label %{}, label %{}", asc, l_asc, l_rt));
+                self.start_block(&l_asc);
+                self.emit(&format!(
+                    "{} = getelementptr inbounds [128 x i8], ptr @nyx.ascii, i64 0, i64 {}",
+                    p, v.op
+                ));
+                self.emit(&format!(
+                    "{} = insertvalue %nyx.str {{ ptr undef, i64 1 }}, ptr {}, 0",
+                    s1, p
+                ));
+                self.terminate(&format!("br label %{}", l_fim));
+                self.start_block(&l_rt);
                 self.emit(&format!(
                     "call void @nyx_chr(i64 {}, i64 {}, ptr %nyx.tmp)",
                     v.op, line
                 ));
-                self.emit(&format!("{} = load %nyx.str, ptr %nyx.tmp", t));
+                self.emit(&format!("{} = load %nyx.str, ptr %nyx.tmp", s2));
+                self.terminate(&format!("br label %{}", l_fim));
+                self.start_block(&l_fim);
+                self.emit(&format!(
+                    "{} = phi %nyx.str [ {}, %{} ], [ {}, %{} ]",
+                    t, s1, l_asc, s2, l_rt
+                ));
             }
             _ => {
                 // str(int), str(float), str(bool)

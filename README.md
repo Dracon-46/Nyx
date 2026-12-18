@@ -58,8 +58,8 @@ algoritmo (Windows, clang 23, menor tempo de 5 execuções, em ms, contando
 | `fannkuch`  | permutações em listas pequenas      |   406 |      410 |     415 |
 | `collatz`   | desvios difíceis de prever          |   691 |      687 |     791 |
 | `quicksort` | ordenar 3 milhões de ints           |   474 |      466 |     490 |
-| `dict_int`  | dicionário com chaves int           |   337 |      341 |     409 |
-| `palavras`  | dicionário com chaves de texto      |   276 |      278 |     350 |
+| `dict_int`  | dicionário com chaves int           |   309 |      317 |     392 |
+| `palavras`  | dicionário com chaves de texto      |   287 |      291 |     304 |
 
 Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
 que falta. Os dicionários da Nyx usam um hash com chave secreta sorteada a
