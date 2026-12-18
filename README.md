@@ -57,7 +57,7 @@ fora):
 | `mandel`    | Mandelbrot (float)                  |   225 |      116 |  **75** |
 | `quicksort` | ordenar 3 milhões de ints           |   212 |      213 |     226 |
 | `espectral` | spectral-norm (float, funções)      |   156 |      155 |     155 |
-| `textos`    | juntar textos e percorrer letras    |    19 |       19 |      20 |
+| `textos`    | juntar textos e percorrer letras    |    19 |       19 |  **12** |
 | `collatz`   | desvios difíceis de prever          |   420 |      424 | **406** |
 | `dict_int`  | dicionário com chaves int           |    77 |       77 |  **58** |
 | `palavras`  | dicionário com chaves de texto      |    19 |       19 |      20 |
