@@ -1,0 +1,2 @@
+# conta entre int e float sem converter
+x = 1 + 2.5

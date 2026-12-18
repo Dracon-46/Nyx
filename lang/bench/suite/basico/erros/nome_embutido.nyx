@@ -1,0 +1,3 @@
+# nome reservado
+func print(x: int):
+    pass

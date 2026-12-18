@@ -16,6 +16,9 @@ pub fn parse(tokens: Vec<Token>, first_id: usize) -> Result<Program, CompileErro
         toks: tokens,
         pos: 0,
         next_id: first_id,
+        aninhado: 0,
+        altura: Vec::new(),
+        funda: None,
     };
     p.program()
 }
@@ -24,7 +27,22 @@ struct Parser {
     toks: Vec<Token>,
     pos: usize,
     next_id: usize,
+    /// Quantas expressões estão abertas uma dentro da outra agora
+    /// (parênteses, argumentos, índices...).
+    aninhado: usize,
+    /// Altura de cada expressão já criada, pelo id: contas em cadeia
+    /// (a + b + c + ...) e sinais (- - x) formam árvores fundas.
+    altura: Vec<u32>,
+    /// Onde uma expressão passou de ALTURA_MAX (o erro sai no fim dela).
+    funda: Option<(usize, usize)>,
 }
+
+/// Limites para expressões: o checker e o codegen percorrem a árvore com
+/// recursão, e uma expressão funda demais acabaria com a pilha do compilador
+/// (que roda com 1 GB, veja main.rs). Programas de verdade ficam muito longe
+/// disso; passar daqui é erro com mensagem, nunca o compilador quebrando.
+const ANINHADO_MAX: usize = 5_000;
+const ALTURA_MAX: u32 = 100_000;
 
 type PResult<T> = Result<T, CompileError>;
 
@@ -636,12 +654,48 @@ impl Parser {
     // ---------- expressões ----------
 
     fn expr(&mut self) -> PResult<Expr> {
-        self.or_expr()
+        self.aninhado += 1;
+        if self.aninhado > ANINHADO_MAX {
+            return Err(self.err_here(format!(
+                "expressão aninhada demais (mais de {} níveis de parênteses, argumentos ou índices)",
+                ANINHADO_MAX
+            )));
+        }
+        let r = self.or_expr();
+        self.aninhado -= 1;
+        if let Some((line, col)) = self.funda.take() {
+            return Err(CompileError::new(
+                line,
+                col,
+                format!(
+                    "expressão funda demais (mais de {} contas em cadeia); divida em partes",
+                    ALTURA_MAX
+                ),
+            ));
+        }
+        r
+    }
+
+    fn alt(&self, e: &Expr) -> u32 {
+        self.altura.get(e.id).copied().unwrap_or(1)
     }
 
     fn mk(&mut self, kind: ExprKind, line: usize, col: usize) -> Expr {
+        let h = match &kind {
+            ExprKind::Binary(_, l, r) => 1 + self.alt(l).max(self.alt(r)),
+            ExprKind::Unary(_, x) => 1 + self.alt(x),
+            _ => 1,
+        };
+        if h > ALTURA_MAX && self.funda.is_none() {
+            self.funda = Some((line, col));
+        }
+        let id = self.new_id();
+        if self.altura.len() <= id {
+            self.altura.resize(id + 1, 1);
+        }
+        self.altura[id] = h;
         Expr {
-            id: self.new_id(),
+            id,
             kind,
             line,
             col,

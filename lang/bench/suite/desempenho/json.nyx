@@ -1,0 +1,109 @@
+# JSON: gera uma lista de 300 mil objetos e lê com um analisador recursivo
+func espacos(s: str, p: list[int]):
+    n = len(s)
+    while p[0] < n:
+        b = byte(s, p[0])
+        if b == 32 or b == 10:
+            p[0] += 1
+        else:
+            return
+
+func espera(s: str, p: list[int], b: int):
+    if byte(s, p[0]) != b:
+        print("json inválido na posição", p[0])
+        exit(1)
+    p[0] += 1
+
+func texto(s: str, p: list[int]):
+    espera(s, p, 34)
+    while byte(s, p[0]) != 34:
+        if byte(s, p[0]) == 92:
+            p[0] += 1
+        p[0] += 1
+    p[0] += 1
+
+func valor(s: str, p: list[int], c: list[int]) -> int:
+    espacos(s, p)
+    b = byte(s, p[0])
+    if b == 123:
+        p[0] += 1
+        total = 0
+        espacos(s, p)
+        if byte(s, p[0]) == 125:
+            p[0] += 1
+            return 0
+        while true:
+            espacos(s, p)
+            texto(s, p)
+            c[0] += 1
+            espacos(s, p)
+            espera(s, p, 58)
+            total += valor(s, p, c)
+            espacos(s, p)
+            if byte(s, p[0]) == 44:
+                p[0] += 1
+            else:
+                espera(s, p, 125)
+                return total
+        return total
+    if b == 91:
+        p[0] += 1
+        total = 0
+        espacos(s, p)
+        if byte(s, p[0]) == 93:
+            p[0] += 1
+            return 0
+        while true:
+            total += valor(s, p, c)
+            espacos(s, p)
+            if byte(s, p[0]) == 44:
+                p[0] += 1
+            else:
+                espera(s, p, 93)
+                return total
+        return total
+    if b == 34:
+        texto(s, p)
+        c[0] += 1
+        return 0
+    if b == 116:
+        p[0] += 4
+        c[1] += 1
+        return 0
+    if b == 102:
+        p[0] += 5
+        c[2] += 1
+        return 0
+    neg = false
+    if b == 45:
+        neg = true
+        p[0] += 1
+    v = 0
+    n = len(s)
+    while p[0] < n:
+        d = byte(s, p[0])
+        if d < 48 or d > 57:
+            break
+        v = v * 10 + (d - 48)
+        p[0] += 1
+    if neg:
+        return -v
+    return v
+
+x = 5
+j = "["
+for i in range(300000):
+    x = (x * 1103515245 + 12345) % 2147483648
+    if i > 0:
+        j += ", "
+    nome = chr(97 + x % 26) + chr(97 + (x / 26) % 26) + chr(97 + (x / 676) % 26)
+    j += "{\"id\": " + str(i) + ", \"nome\": \"" + nome + "\", \"valores\": [" + str(x % 1000) + ", " + str(-(x % 777)) + ", " + str(x % 13) + "], \"ativo\": "
+    if x % 3 == 0:
+        j += "true}"
+    else:
+        j += "false}"
+j += "]"
+p = [0]
+c = [0, 0, 0]
+total = valor(j, p, c)
+print(len(j), total, c[0], c[1], c[2])

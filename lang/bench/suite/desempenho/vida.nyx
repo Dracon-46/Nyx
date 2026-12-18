@@ -1,0 +1,30 @@
+# Jogo da vida de Conway numa grade 2D (lista de listas): índices em duas dimensões
+n = 512
+g: list[list[int]] = []
+h: list[list[int]] = []
+x = 1
+for i in range(n):
+    linha: list[int] = []
+    outra: list[int] = []
+    for j in range(n):
+        x = (x * 1103515245 + 12345) % 2147483648
+        linha.append((x >> 16) & 1)
+        outra.append(0)
+    g.append(linha)
+    h.append(outra)
+for geracao in range(200):
+    for i in range(1, n - 1):
+        for j in range(1, n - 1):
+            v = g[i - 1][j - 1] + g[i - 1][j] + g[i - 1][j + 1] + g[i][j - 1] + g[i][j + 1] + g[i + 1][j - 1] + g[i + 1][j] + g[i + 1][j + 1]
+            if v == 3 or (v == 2 and g[i][j] == 1):
+                h[i][j] = 1
+            else:
+                h[i][j] = 0
+    t = g
+    g = h
+    h = t
+vivas = 0
+for i in range(n):
+    for j in range(n):
+        vivas += g[i][j]
+print(vivas)

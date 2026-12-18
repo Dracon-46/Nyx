@@ -1,0 +1,9 @@
+# Texto de 128 MB, montado dobrando
+s = "abcdefgh"
+for i in range(24):
+    s += s
+c = 0
+for ch in s:
+    if ch == "h":
+        c += 1
+print(len(s), c, s[len(s) - 3:], "hab" in s, "hh" in s)

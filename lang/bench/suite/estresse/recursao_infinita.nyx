@@ -1,0 +1,5 @@
+# Recursão sem fim: tem que parar com mensagem, não travar nem corromper memória
+func desce(n: int) -> int:
+    return desce(n + 1) + 1
+print("antes")
+print(desce(0))

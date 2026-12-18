@@ -1,0 +1,14 @@
+# Alocação repetida: 10 milhões de structs pequenas, só as últimas 1000 vivas
+struct Ponto:
+    x: int
+    y: int
+
+anel: list[Ponto] = []
+for i in range(1000):
+    anel.append(Ponto(0, 0))
+s = 0
+for i in range(10000000):
+    q = anel[i % 1000]
+    s += q.x - q.y
+    anel[i % 1000] = Ponto(i, i % 7)
+print(s)

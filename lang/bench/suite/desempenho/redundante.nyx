@@ -1,0 +1,5 @@
+# Contas repetidas: a mesma subexpressão aparece várias vezes
+s = 0
+for i in range(200000000):
+    s += (i * i + 3 * i) % 1000 + (i * i + 3 * i) % 1001 + (i * i + 3 * i) % 1002
+print(s)

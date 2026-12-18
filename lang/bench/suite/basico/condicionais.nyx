@@ -1,0 +1,42 @@
+# Condicionais aninhadas em 5 níveis, elif e match
+func classe(a: int, b: int, c: int) -> str:
+    if a > 0:
+        if b > 0:
+            if c > 0:
+                if a + b > c:
+                    if a == b:
+                        return "A"
+                    else:
+                        return "B"
+                elif a + b == c:
+                    return "C"
+                else:
+                    return "D"
+            elif c == 0:
+                return "E"
+            else:
+                return "F"
+        else:
+            return "G"
+    elif a == 0:
+        return "H"
+    return "I"
+
+cont: dict[str, int] = {}
+for a in range(-2, 4):
+    for b in range(-2, 4):
+        for c in range(-2, 4):
+            k = classe(a, b, c)
+            cont[k] = cont.get(k, 0) + 1
+for k in cont:
+    print(k, cont[k])
+for v in [0, 1, 5, 12, 99]:
+    match v:
+        case 0:
+            print("zero")
+        case 1 | 5:
+            print("pouco")
+        case 12:
+            print("dúzia")
+        case _:
+            print("muito")

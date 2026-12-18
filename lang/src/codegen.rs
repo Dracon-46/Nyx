@@ -234,6 +234,7 @@ declare i64 @llvm.smax.i64(i64, i64)
 declare i64 @llvm.smin.i64(i64, i64)
 declare double @llvm.pow.f64(double, double)
 declare double @llvm.floor.f64(double)
+declare double @llvm.sqrt.f64(double)
 declare double @llvm.fmuladd.f64(double, double, double)
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
@@ -1196,6 +1197,35 @@ fn stmt_calls(s: &Stmt, name: &str, targets: &Targets) -> bool {
     }
 }
 
+/// Para `s = s + a + b + ...` (ou `s += a + b + ...`, que o parser já
+/// escreveu assim) com textos: as partes a, b, ... em ordem, se forem pelo
+/// menos duas e nenhuma ler s. Juntar uma de cada vez dá o mesmo texto
+/// (juntar é associativo) e as partes são calculadas na mesma ordem.
+fn partes_do_fim<'a>(name: &str, value: &'a Expr) -> Option<Vec<&'a Expr>> {
+    fn folhas<'a>(e: &'a Expr, v: &mut Vec<&'a Expr>) {
+        match &e.kind {
+            ExprKind::Binary(BinOp::Add, l, r) => {
+                folhas(l, v);
+                folhas(r, v);
+            }
+            _ => v.push(e),
+        }
+    }
+    let mut v = Vec::new();
+    folhas(value, &mut v);
+    if v.len() < 3 || !matches!(&v[0].kind, ExprKind::Var(n) if n == name) {
+        return None;
+    }
+    let mut le = false;
+    for p in &v[1..] {
+        crate::intercala::lidas(p, &mut |n| le |= n == name);
+    }
+    if le {
+        return None;
+    }
+    Some(v.split_off(1))
+}
+
 fn expr_calls(e: &Expr, name: &str, targets: &Targets) -> bool {
     match &e.kind {
         ExprKind::Call(_, args) => {
@@ -1652,6 +1682,25 @@ impl<'a> Gen<'a> {
                 let f = if *op == BinOp::Sub { "sub" } else { "add" };
                 self.emit(&format!("{} = {} nsw i64 {}, {}", t, f, x, d.op));
                 self.emit(&format!("store i64 {}, ptr {}", t, slot));
+            }
+            StmtKind::Assign { name, value, .. }
+                if matches!(self.vars.get(name), Some((_, Type::Str)))
+                    && partes_do_fim(name, value).is_some() =>
+            {
+                // s += a + b + c vira s += a; s += b; s += c: o runtime só
+                // cresce no lugar o último texto que juntou, e montar a + b + c
+                // antes faria o s inteiro ser copiado (veja nyx_str_junta)
+                let (slot, _) = self.vars[name].clone();
+                for p in partes_do_fim(name, value).unwrap() {
+                    let v = self.expr(p);
+                    let (s0, r) = (self.new_tmp(), self.new_tmp());
+                    self.emit(&format!("{} = load %nyx.str, ptr {}", s0, slot));
+                    self.emit(&format!(
+                        "{} = call %nyx.str @nyx_str_concat(%nyx.str {}, %nyx.str {})",
+                        r, s0, v.op
+                    ));
+                    self.emit(&format!("store %nyx.str {}, ptr {}", r, slot));
+                }
             }
             StmtKind::Assign { name, value, .. } => {
                 let v = self.expr(value);
@@ -4597,6 +4646,17 @@ impl<'a> Gen<'a> {
             "int" | "float" | "len" | "str" | "ord" | "chr" => {
                 let v = self.expr(&args[0]);
                 self.builtin(name, v, ty, line)
+            }
+            "sqrt" => {
+                // raiz quadrada: uma instrução do processador (sqrtsd); a
+                // raiz de um negativo dá nan, como manda o IEEE
+                let v = self.expr(&args[0]);
+                let t = self.new_tmp();
+                self.emit(&format!(
+                    "{} = call double @llvm.sqrt.f64(double {})",
+                    t, v.op
+                ));
+                Val { op: t, ty }
             }
             "byte" => {
                 // o byte i do texto, como número de 0 a 255: s[i] (com a

@@ -1,0 +1,126 @@
+# Muitas funções: 40 funções, cada uma chama a próxima
+func f1(x: int) -> int:
+    return f2(x + 1)
+
+func f2(x: int) -> int:
+    return f3(x + 2)
+
+func f3(x: int) -> int:
+    return f4(x + 3)
+
+func f4(x: int) -> int:
+    return f5(x + 4)
+
+func f5(x: int) -> int:
+    return f6(x + 5)
+
+func f6(x: int) -> int:
+    return f7(x + 6)
+
+func f7(x: int) -> int:
+    return f8(x + 7)
+
+func f8(x: int) -> int:
+    return f9(x + 8)
+
+func f9(x: int) -> int:
+    return f10(x + 9)
+
+func f10(x: int) -> int:
+    return f11(x + 10)
+
+func f11(x: int) -> int:
+    return f12(x + 11)
+
+func f12(x: int) -> int:
+    return f13(x + 12)
+
+func f13(x: int) -> int:
+    return f14(x + 13)
+
+func f14(x: int) -> int:
+    return f15(x + 14)
+
+func f15(x: int) -> int:
+    return f16(x + 15)
+
+func f16(x: int) -> int:
+    return f17(x + 16)
+
+func f17(x: int) -> int:
+    return f18(x + 17)
+
+func f18(x: int) -> int:
+    return f19(x + 18)
+
+func f19(x: int) -> int:
+    return f20(x + 19)
+
+func f20(x: int) -> int:
+    return f21(x + 20)
+
+func f21(x: int) -> int:
+    return f22(x + 21)
+
+func f22(x: int) -> int:
+    return f23(x + 22)
+
+func f23(x: int) -> int:
+    return f24(x + 23)
+
+func f24(x: int) -> int:
+    return f25(x + 24)
+
+func f25(x: int) -> int:
+    return f26(x + 25)
+
+func f26(x: int) -> int:
+    return f27(x + 26)
+
+func f27(x: int) -> int:
+    return f28(x + 27)
+
+func f28(x: int) -> int:
+    return f29(x + 28)
+
+func f29(x: int) -> int:
+    return f30(x + 29)
+
+func f30(x: int) -> int:
+    return f31(x + 30)
+
+func f31(x: int) -> int:
+    return f32(x + 31)
+
+func f32(x: int) -> int:
+    return f33(x + 32)
+
+func f33(x: int) -> int:
+    return f34(x + 33)
+
+func f34(x: int) -> int:
+    return f35(x + 34)
+
+func f35(x: int) -> int:
+    return f36(x + 35)
+
+func f36(x: int) -> int:
+    return f37(x + 36)
+
+func f37(x: int) -> int:
+    return f38(x + 37)
+
+func f38(x: int) -> int:
+    return f39(x + 38)
+
+func f39(x: int) -> int:
+    return f40(x + 39)
+
+func f40(x: int) -> int:
+    return x * 2
+
+print(f1(0))
+total = 0
+for i in range(100):
+    total += f20(i)
+print(total)

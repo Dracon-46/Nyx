@@ -1,0 +1,30 @@
+# Escopo e resolução de nomes: cada função tem as suas variáveis
+x = 10
+
+func dobra(x: int) -> int:
+    y = x * 2
+    return y
+
+func local() -> int:
+    x = 5
+    return x
+
+func soma_pares(n: int) -> int:
+    total = 0
+    for i in range(n):
+        if i % 2 == 0:
+            par = i
+            total += par
+    return total
+
+func tipo_de(v):
+    return v
+
+print(dobra(3), local(), x)
+print(soma_pares(10))
+print(tipo_de(7), tipo_de(2.5), tipo_de("oi"))
+if x > 5:
+    nivel = "alto"
+else:
+    nivel = "baixo"
+print(nivel)

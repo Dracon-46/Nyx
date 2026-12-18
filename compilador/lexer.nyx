@@ -115,6 +115,12 @@ func lex_olha2(lx: Lexer) -> int:
         return -1
     return byte(lx.fonte, lx.pos + 1)
 
+# O byte dois depois do atual, ou -1.
+func lex_olha3(lx: Lexer) -> int:
+    if lx.pos + 2 >= len(lx.fonte):
+        return -1
+    return byte(lx.fonte, lx.pos + 2)
+
 func lex_avanca(lx: Lexer):
     b = byte(lx.fonte, lx.pos)
     lx.pos += 1
@@ -225,7 +231,35 @@ func lex_numero(lx: Lexer):
             lex_avanca(lx)
         else:
             break
+    # expoente: 1e9, 2.5e-3, 6.02E+23 (sempre decimal, como no Python). Só
+    # vira expoente se vier um dígito depois do e (e do sinal): em `2e` ou
+    # `3else` o e começa outra palavra.
+    b = lex_olha(lx)
+    if b == 101 or b == 69:
+        dig = lex_olha2(lx)
+        sinal = dig == 43 or dig == 45
+        if sinal:
+            dig = lex_olha3(lx)
+        if lex_eh_digito(dig):
+            decimal = true
+            digitos += "e"
+            lex_avanca(lx)
+            if sinal:
+                digitos += lx.fonte[lx.pos]
+                lex_avanca(lx)
+            while true:
+                b = lex_olha(lx)
+                if lex_eh_digito(b) or b == 95:
+                    if b != 95:
+                        digitos += lx.fonte[lx.pos]
+                    lex_avanca(lx)
+                else:
+                    break
     if decimal:
+        v = float(digitos)
+        # infinito (inf - inf dá nan, que é diferente de tudo)
+        if v - v != 0.0:
+            lex_falha(lx, linha, coluna, "número float grande demais (passa de 1.8e308)")
         lex_empurra(lx, "decimal", digitos, linha, coluna)
         return
     # sem zeros à esquerda, para comparar com o maior int

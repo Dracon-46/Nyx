@@ -1,0 +1,18 @@
+# Primos por divisão: divisão, resto e condicionais
+func eh_primo(n: int) -> bool:
+    if n < 2:
+        return false
+    if n % 2 == 0:
+        return n == 2
+    d = 3
+    while d * d <= n:
+        if n % d == 0:
+            return false
+        d += 2
+    return true
+
+c = 0
+for n in range(2000000):
+    if eh_primo(n):
+        c += 1
+print(c)

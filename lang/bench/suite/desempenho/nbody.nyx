@@ -1,0 +1,72 @@
+# N-body: o Sol e os quatro planetas gigantes; física com float
+struct Corpo:
+    x: float
+    y: float
+    z: float
+    vx: float
+    vy: float
+    vz: float
+    m: float
+
+pi = 3.141592653589793
+sm = 4.0 * pi * pi
+dias = 365.24
+corpos = [
+    Corpo(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, sm),
+    Corpo(4.84143144246472090e+00, -1.16032004402742839e+00, -1.03622044471123109e-01, 1.66007664274403694e-03 * dias, 7.69901118419740425e-03 * dias, -6.90460016972063023e-05 * dias, 9.54791938424326609e-04 * sm),
+    Corpo(8.34336671824457987e+00, 4.12479856412430479e+00, -4.03523417114321381e-01, -2.76742510726862411e-03 * dias, 4.99852801234917238e-03 * dias, 2.30417297573763929e-05 * dias, 2.85885980666130812e-04 * sm),
+    Corpo(1.28943695621391310e+01, -1.51111514016986312e+01, -2.23307578892655734e-01, 2.96460137564761618e-03 * dias, 2.37847173959480950e-03 * dias, -2.96589568540237556e-05 * dias, 4.36624404335156298e-05 * sm),
+    Corpo(1.53796971148509165e+01, -2.59193146099879641e+01, 1.79258772950371181e-01, 2.68067772490389322e-03 * dias, 1.62824170038242295e-03 * dias, -9.51592254519715870e-05 * dias, 5.15138902046611451e-05 * sm),
+]
+
+func energia(c: list[Corpo]) -> float:
+    e = 0.0
+    n = len(c)
+    for i in range(n):
+        a = c[i]
+        e += 0.5 * a.m * (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz)
+        for j in range(i + 1, n):
+            b = c[j]
+            dx = a.x - b.x
+            dy = a.y - b.y
+            dz = a.z - b.z
+            e -= a.m * b.m / sqrt(dx * dx + dy * dy + dz * dz)
+    return e
+
+func avanca(c: list[Corpo], dt: float):
+    n = len(c)
+    for i in range(n):
+        a = c[i]
+        for j in range(i + 1, n):
+            b = c[j]
+            dx = a.x - b.x
+            dy = a.y - b.y
+            dz = a.z - b.z
+            d2 = dx * dx + dy * dy + dz * dz
+            mag = dt / (d2 * sqrt(d2))
+            a.vx -= dx * b.m * mag
+            a.vy -= dy * b.m * mag
+            a.vz -= dz * b.m * mag
+            b.vx += dx * a.m * mag
+            b.vy += dy * a.m * mag
+            b.vz += dz * a.m * mag
+    for i in range(n):
+        a = c[i]
+        a.x += dt * a.vx
+        a.y += dt * a.vy
+        a.z += dt * a.vz
+
+px = 0.0
+py = 0.0
+pz = 0.0
+for b in corpos:
+    px += b.vx * b.m
+    py += b.vy * b.m
+    pz += b.vz * b.m
+corpos[0].vx = -px / sm
+corpos[0].vy = -py / sm
+corpos[0].vz = -pz / sm
+print(int(energia(corpos) * 1000000000.0))
+for k in range(5000000):
+    avanca(corpos, 0.01)
+print(int(energia(corpos) * 1000000000.0))

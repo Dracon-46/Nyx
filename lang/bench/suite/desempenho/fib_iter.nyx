@@ -1,0 +1,9 @@
+# Fibonacci iterativo, módulo um primo: laço e contas inteiras
+m = 1000000007
+a = 0
+b = 1
+for i in range(300000000):
+    c = (a + b) % m
+    a = b
+    b = c
+print(a)

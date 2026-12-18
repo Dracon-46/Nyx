@@ -1,0 +1,8 @@
+# Números nos limites do int de 64 bits: o que cabe dá certo, o que estoura para
+maior = 9223372036854775807
+menor = -maior - 1
+print(maior, menor)
+print(maior - 1 + 1, menor + 1 - 1, maior // 2, menor // 2, maior % 10)
+print(maior / -1, -(menor + 1), 3037000499 * 3037000499)
+print(1 << 62, -(1 << 62) * 2, maior & menor, maior ^ menor)
+print(maior + 1)

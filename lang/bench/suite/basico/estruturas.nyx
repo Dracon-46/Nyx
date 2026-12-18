@@ -1,0 +1,40 @@
+# Listas, dicionários, textos, structs e enums juntos
+struct Item:
+    nome: str
+    preco: float
+    qtd: int
+
+enum Forma:
+    Circulo(r: float)
+    Retangulo(l: float, a: float)
+    Ponto
+
+func area(f: Forma) -> float:
+    match f:
+        case Forma.Circulo(r):
+            return 3.0 * r * r
+        case Forma.Retangulo(l, a):
+            return l * a
+        case Forma.Ponto:
+            return 0.0
+
+itens = [Item("caneta", 2.5, 4), Item("caderno", 12.0, 2), Item("régua", 3.25, 1)]
+total = 0.0
+for it in itens:
+    total += it.preco * float(it.qtd)
+print(total, len(itens), itens[1])
+itens[2].qtd += 3
+print(itens[2].qtd)
+estoque: dict[str, int] = {}
+for it in itens:
+    estoque[it.nome] = it.qtd
+print(estoque, "caneta" in estoque, estoque.get("lápis", -1))
+print(estoque.keys(), estoque.values())
+formas = [Forma.Circulo(1.0), Forma.Retangulo(2.0, 3.5), Forma.Ponto]
+for f in formas:
+    print(area(f))
+l = [5, 3, 8]
+l.append(1)
+print(l.pop(), l, 8 in l, 9 not in l)
+t = "Nyx é rápida"
+print(t[0:3], t[-1], len(t), "rá" in t, t[4:], t[:3] + "!")

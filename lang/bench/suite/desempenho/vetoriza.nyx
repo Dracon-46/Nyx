@@ -1,0 +1,19 @@
+# Laços vetorizáveis: y = y * 0.5 + x em listas de float, e soma de inteiros
+n = 4096
+xs: list[float] = []
+ys: list[float] = []
+ks: list[int] = []
+for i in range(n):
+    xs.append(float(i % 17) * 0.25)
+    ys.append(0.0)
+    ks.append(i % 31)
+t = 0
+for r in range(100000):
+    for i in range(n):
+        ys[i] = ys[i] * 0.5 + xs[i]
+    for i in range(n):
+        t += ks[i] ^ r
+s = 0.0
+for i in range(n):
+    s += ys[i]
+print(int(s * 1000.0), t)

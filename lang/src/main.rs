@@ -25,6 +25,9 @@ mod rapido;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
 
+/// Tamanho da pilha do programa gerado, em MB (veja protege_pilha no runtime).
+const PILHA_MB: u64 = 64;
+
 const RUNTIME_C: &str = include_str!("../runtime/nyx_rt.c");
 
 fn usage() -> ! {
@@ -220,6 +223,13 @@ fn link(ir: &str, out: &Path, nativo: bool) {
     }
     // No Windows, o linker já liga por padrão ASLR (DYNAMICBASE e
     // HIGHENTROPYVA) e a pilha e os dados não executáveis (NXCOMPAT).
+    if cfg!(windows) {
+        // Pilha de 64 MB em vez de 1 MB: a recursão vai 64 vezes mais fundo
+        // (soma(n) de 1 milhão de níveis, por exemplo). É só endereço
+        // reservado: a memória é ocupada conforme a pilha cresce. No Linux,
+        // o runtime pede o mesmo tamanho ao começar (protege_pilha).
+        cmd.arg(format!("-Wl,/STACK:{}", PILHA_MB << 20));
+    }
     cmd.arg("-o").arg(out).arg(&bc).arg(&rt);
     // No Linux a matemática (isnan, isinf) fica numa biblioteca separada, a libm.
     // No Windows ela já faz parte da biblioteca C padrão, e "-lm" não existe.
@@ -247,6 +257,20 @@ fn link(ir: &str, out: &Path, nativo: bool) {
 }
 
 fn main() {
+    // O compilador percorre a árvore do programa com recursão: roda numa
+    // thread com pilha de 1 GB (só endereço reservado; a memória é ocupada
+    // conforme a pilha cresce), para expressões grandes geradas por programas
+    // caberem. O parser recusa as fundas demais (veja ANINHADO_MAX).
+    let t = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(compilador)
+        .expect("não consegui criar a thread do compilador");
+    if t.join().is_err() {
+        exit(101);
+    }
+}
+
+fn compilador() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
         usage();

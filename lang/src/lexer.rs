@@ -304,10 +304,38 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
+        // expoente: 1e9, 2.5e-3, 6.02E+23 (sempre float, como no Python).
+        // Só vira expoente se vier um dígito depois do e (e do sinal): em
+        // `2e` ou `3else` o e começa outra palavra.
+        if matches!(self.peek(), Some('e' | 'E')) {
+            let sinal = matches!(self.chars.get(self.pos + 1), Some('+' | '-'));
+            let dig = self.pos + if sinal { 2 } else { 1 };
+            if self.chars.get(dig).is_some_and(|d| d.is_ascii_digit()) {
+                is_float = true;
+                s.push('e');
+                self.bump();
+                if sinal {
+                    s.push(self.bump().unwrap_or('+'));
+                }
+                while let Some(c) = self.peek() {
+                    if c.is_ascii_digit() || c == '_' {
+                        if c != '_' {
+                            s.push(c);
+                        }
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
         if is_float {
             let v: f64 = s
                 .parse()
                 .map_err(|_| self.err(line, col, "número com ponto inválido"))?;
+            if !v.is_finite() {
+                return Err(self.err(line, col, "número float grande demais (passa de 1.8e308)"));
+            }
             self.push(Tok::Float(v), line, col);
         } else {
             let v: i64 = s

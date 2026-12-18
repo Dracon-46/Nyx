@@ -1,0 +1,8 @@
+# match que não cobre todos os casos
+enum Cor:
+    Azul
+    Verde
+c = Cor.Azul
+match c:
+    case Cor.Azul:
+        print("a")

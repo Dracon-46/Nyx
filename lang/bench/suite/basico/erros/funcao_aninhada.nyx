@@ -1,0 +1,6 @@
+# função dentro de função (só no nível de fora)
+func fora():
+    func dentro():
+        print(1)
+    dentro()
+fora()

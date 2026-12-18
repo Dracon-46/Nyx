@@ -1,0 +1,13 @@
+# Busca em texto grande: 300 buscas de um pedaço num texto de 8 MB
+x = 7
+texto = ""
+for i in range(2000000):
+    x = (x * 1103515245 + 12345) % 2147483648
+    texto += chr(97 + x % 26) + chr(97 + (x / 26) % 26) + chr(97 + (x / 676) % 26) + " "
+achou = 0
+for i in range(300):
+    x = (x * 1103515245 + 12345) % 2147483648
+    agulha = chr(97 + x % 26) + chr(97 + (x / 26) % 26) + " " + chr(97 + (x / 676) % 26) + chr(97 + (x / 17576) % 26)
+    if agulha in texto:
+        achou += 1
+print(len(texto), achou)

@@ -1,0 +1,5 @@
+# Divisão por zero: float segue o IEEE, int para o programa
+print(1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0 == 0.0 / 0.0)
+zero = 0
+print(10 // (zero + 1))
+print(10 % zero)

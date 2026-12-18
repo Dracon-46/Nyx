@@ -1,0 +1,1 @@
+5:7: erro: a variável 't' pode não ter recebido valor aqui: ela só recebe valor em alguns caminhos (dentro de um if, while, for ou match)

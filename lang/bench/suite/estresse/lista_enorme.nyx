@@ -1,0 +1,10 @@
+# Lista com 100 milhões de itens
+n = 100000000
+l: list[bool] = []
+for i in range(n):
+    l.append(i % 3 == 0)
+c = 0
+for b in l:
+    if b:
+        c += 1
+print(len(l), c, l[-1], l[n - 3])

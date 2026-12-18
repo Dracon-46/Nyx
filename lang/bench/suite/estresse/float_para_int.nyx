@@ -1,0 +1,3 @@
+# int() de um float que não cabe em 64 bits
+print(int(9.0e18))
+print(int(1.0e19))

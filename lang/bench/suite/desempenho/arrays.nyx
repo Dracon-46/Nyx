@@ -1,0 +1,10 @@
+# Lista grande: 30 milhões de itens com append e 10 passadas em sequência
+n = 30000000
+a: list[int] = []
+for i in range(n):
+    a.append((i * 7) % 1000)
+s = 0
+for k in range(10):
+    for i in range(n):
+        s += a[i] * k
+print(s)
