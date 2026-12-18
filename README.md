@@ -48,19 +48,19 @@ fora):
 
 | Programa    | O que mede                          | C -O2 | C native | Nyx     |
 |-------------|-------------------------------------|------:|---------:|--------:|
-| `fib`       | recursão (`fib(40)`)                |   254 |      260 |  **13** |
-| `arvores`   | alocar árvores binárias             |   126 |      120 |  **23** |
-| `laco`      | laço com conta simples              |    99 |       64 |  **62** |
-| `crivo`     | crivo de Eratóstenes (50 milhões)   |   333 |      323 | **323** |
-| `matriz`    | multiplicar matrizes de float       |    19 |       12 |      14 |
-| `fannkuch`  | permutações em listas pequenas      |   149 |      158 |     156 |
-| `mandel`    | Mandelbrot (float)                  |   227 |      116 |     119 |
-| `quicksort` | ordenar 3 milhões de ints           |   213 |      211 |     226 |
-| `espectral` | spectral-norm (float, funções)      |   156 |      154 | **154** |
-| `textos`    | juntar textos e percorrer letras    |    19 |       19 |      23 |
-| `collatz`   | desvios difíceis de prever          |   421 |      423 |     512 |
-| `dict_int`  | dicionário com chaves int           |    74 |       74 |     108 |
-| `palavras`  | dicionário com chaves de texto      |    21 |       20 |      57 |
+| `fib`       | recursão (`fib(40)`)                |   262 |      262 |  **12** |
+| `arvores`   | alocar árvores binárias             |   124 |      117 |  **25** |
+| `laco`      | laço com conta simples              |    98 |       64 |  **61** |
+| `crivo`     | crivo de Eratóstenes (50 milhões)   |   332 |      326 | **326** |
+| `matriz`    | multiplicar matrizes de float       |    17 |       14 |  **14** |
+| `fannkuch`  | permutações em listas pequenas      |   149 |      156 |     158 |
+| `mandel`    | Mandelbrot (float)                  |   222 |      113 |     120 |
+| `quicksort` | ordenar 3 milhões de ints           |   240 |      225 |     242 |
+| `espectral` | spectral-norm (float, funções)      |   154 |      154 |     156 |
+| `textos`    | juntar textos e percorrer letras    |    20 |       19 |      22 |
+| `collatz`   | desvios difíceis de prever          |   419 |      420 | **405** |
+| `dict_int`  | dicionário com chaves int           |    71 |       73 |      85 |
+| `palavras`  | dicionário com chaves de texto      |    23 |       22 |      24 |
 
 Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
 que falta. Os dicionários da Nyx usam um hash com chave secreta sorteada a
