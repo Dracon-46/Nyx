@@ -1,0 +1,166 @@
+{
+  "Função": {
+    "prefix": "func",
+    "body": [
+      "func ${1:nome}(${2:a: int}) -> ${3:int}:",
+      "\t${0:return a}"
+    ],
+    "description": "Função com parâmetros e tipo de retorno"
+  },
+  "Função sem retorno": {
+    "prefix": "funcv",
+    "body": [
+      "func ${1:nome}(${2}):",
+      "\t${0:pass}"
+    ],
+    "description": "Função que não devolve valor"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Nome}:",
+      "\t${2:campo}: ${3:int}",
+      "\t$0"
+    ],
+    "description": "Struct com campos, um por linha"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Nome}:",
+      "\t${2:Variante}(${3:valor}: ${4:int})",
+      "\t${5:Outra}",
+      "\t$0"
+    ],
+    "description": "Enum com variantes (com e sem campos)"
+  },
+  "Match": {
+    "prefix": "match",
+    "body": [
+      "match ${1:valor}:",
+      "\tcase ${2:Enum.Variante}(${3:v}):",
+      "\t\t${4:print(v)}",
+      "\tcase _:",
+      "\t\t${0:pass}"
+    ],
+    "description": "match com um caso e o caso padrão"
+  },
+  "Case": {
+    "prefix": "case",
+    "body": [
+      "case ${1:padrão}:",
+      "\t${0:pass}"
+    ],
+    "description": "Um caso de match"
+  },
+  "For com range": {
+    "prefix": "forr",
+    "body": [
+      "for ${1:i} in range(${2:n}):",
+      "\t${0:print($1)}"
+    ],
+    "description": "for i in range(n)"
+  },
+  "For com range (início, fim, passo)": {
+    "prefix": "forrange",
+    "body": [
+      "for ${1:i} in range(${2:0}, ${3:10}, ${4:1}):",
+      "\t${0:print($1)}"
+    ],
+    "description": "for i in range(início, fim, passo)"
+  },
+  "For em lista, texto ou dicionário": {
+    "prefix": "for",
+    "body": [
+      "for ${1:item} in ${2:lista}:",
+      "\t${0:print($1)}"
+    ],
+    "description": "Percorre os itens de uma lista, os bytes de um texto ou as chaves de um dicionário"
+  },
+  "While": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condição}:",
+      "\t$0"
+    ],
+    "description": "Laço while"
+  },
+  "If": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condição}:",
+      "\t$0"
+    ],
+    "description": "if"
+  },
+  "If / else": {
+    "prefix": "ife",
+    "body": [
+      "if ${1:condição}:",
+      "\t${2:pass}",
+      "else:",
+      "\t${0:pass}"
+    ],
+    "description": "if com else"
+  },
+  "If / elif / else": {
+    "prefix": "ifel",
+    "body": [
+      "if ${1:condição}:",
+      "\t${2:pass}",
+      "elif ${3:outra}:",
+      "\t${4:pass}",
+      "else:",
+      "\t${0:pass}"
+    ],
+    "description": "if com elif e else"
+  },
+  "Elif": {
+    "prefix": "elif",
+    "body": [
+      "elif ${1:condição}:",
+      "\t$0"
+    ],
+    "description": "elif"
+  },
+  "Else": {
+    "prefix": "else",
+    "body": [
+      "else:",
+      "\t$0"
+    ],
+    "description": "else"
+  },
+  "Import": {
+    "prefix": "import",
+    "body": [
+      "import ${1:modulo}"
+    ],
+    "description": "Importa outro arquivo .nyx (pasta.nome vira pasta/nome.nyx)"
+  },
+  "Print": {
+    "prefix": "print",
+    "body": [
+      "print(${1})"
+    ],
+    "description": "Mostra valores separados por espaço e pula linha"
+  },
+  "Print com f-texto": {
+    "prefix": "printf",
+    "body": [
+      "print(f\"${1:texto} {${2:valor}}\")"
+    ],
+    "description": "print com f-texto"
+  },
+  "Lê argumentos": {
+    "prefix": "args",
+    "body": [
+      "a = args()",
+      "if len(a) < ${1:1}:",
+      "\tprint(\"uso: ${2:programa} <${3:argumento}>\")",
+      "\texit(1)",
+      "$0"
+    ],
+    "description": "Confere os argumentos da linha de comando"
+  }
+}
