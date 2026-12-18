@@ -1,4 +1,8 @@
-/* Testa o campo `adianta` dos dicionários, que diz ao código gerado quando
+/* Também confere as posições que o caminho curto de chave de texto
+ * (@nyx_dict_texto_acha em src/codegen.rs) lê: forte no campo 9 e, na
+ * ChaveTexto, o tamanho em 8, o prefixo em 16 e o valor em 24.
+ *
+ * Testa o campo `adianta` dos dicionários, que diz ao código gerado quando
  * vale adiantar a leitura das buscas futuras (veja src/adianta.rs): só com
  * chave int, hash rápido e tabela de 2^16 lugares ou mais. O código gerado
  * lê o campo pela posição (15) e repete o hash rápido (veja
@@ -23,6 +27,10 @@ int main(void) {
     confere(offsetof(NyxDict, lugares) == 7 * 8, "lugares é o campo 7");
     confere(offsetof(NyxDict, bits) == 8 * 8, "bits é o campo 8");
     confere(offsetof(NyxDict, adianta) == 15 * 8, "adianta é o campo 15");
+    confere(offsetof(NyxDict, forte) == 9 * 8, "forte é o campo 9");
+    confere(offsetof(ChaveTexto, s.n) == 8, "tamanho da chave de texto em 8");
+    confere(offsetof(ChaveTexto, pre) == 16, "prefixo da chave de texto em 16");
+    confere(sizeof(ChaveTexto) == 24, "valor depois da chave de texto em 24");
 
     NyxDict *d = nyx_dict_new(0, 8);
     confere(d->adianta == 0, "dict int novo não pede prefetch");

@@ -959,6 +959,93 @@ define internal i1 @nyx_dict_grande(ptr %d) alwaysinline {
   ret i1 %vale
 }
 
+; Caminho curto de busca com chave de texto curto (1 a 8 bytes): o mesmo de
+; lugar_texto no runtime, colado no programa para não pagar a chamada. Só
+; com o hash rápido (campo 9, forte, zerado); hash rapido_curto:
+; dobra(pre ^ chave1 ^ P2, chave0 ^ n * P0 ^ P3), com pre os 8 bytes do
+; texto (o primeiro campo, na forma curta) e n o tamanho. Até 8 lugares;
+; acha a chave pela marca (32 bits de cima do lugar e do hash) e por n e
+; pre da ChaveTexto (24 bytes: texto, tamanho, pre; o valor vem depois).
+; Devolve o endereço do valor, ou null: chave longa, hash forte, lugar
+; vazio (chave nova) ou busca longa. Aí quem chamou pergunta ao runtime,
+; que decide tudo de novo com as mesmas regras.
+define internal ptr @nyx_dict_texto_acha(ptr %d, ptr %a, i64 %b) alwaysinline {
+entry:
+  %curto = icmp slt i64 %b, 0
+  br i1 %curto, label %olha_forte, label %nao
+olha_forte:
+  %pforte = getelementptr i64, ptr %d, i64 9
+  %forte = load i64, ptr %pforte
+  %fraco = icmp eq i64 %forte, 0
+  br i1 %fraco, label %hash, label %nao
+hash:
+  %pre = ptrtoint ptr %a to i64
+  %n = and i64 %b, 9223372036854775807
+  %k1 = load i64, ptr @nyx_chave1
+  %k0 = load i64, ptr @nyx_chave0
+  %x1 = xor i64 %pre, %k1
+  %x = xor i64 %x1, -8161530843051276573
+  %np = mul i64 %n, -6884282663029611473
+  %y1 = xor i64 %k0, %np
+  %y = xor i64 %y1, 6384245875588680899
+  %xw = zext i64 %x to i128
+  %yw = zext i64 %y to i128
+  %m = mul i128 %xw, %yw
+  %lo = trunc i128 %m to i64
+  %m_hi = lshr i128 %m, 64
+  %hi = trunc i128 %m_hi to i64
+  %h = xor i64 %lo, %hi
+  %pbits = getelementptr i64, ptr %d, i64 8
+  %bits = load i64, ptr %pbits
+  %desloca = sub i64 64, %bits
+  %j0 = lshr i64 %h, %desloca
+  %marca = lshr i64 %h, 32
+  %tam = shl i64 1, %bits
+  %mascara = add i64 %tam, -1
+  %plug = getelementptr i64, ptr %d, i64 7
+  %lugares = load ptr, ptr %plug
+  %pent = getelementptr i64, ptr %d, i64 6
+  %entradas = load ptr, ptr %pent
+  %pte = getelementptr i64, ptr %d, i64 4
+  %te = load i64, ptr %pte
+  br label %sonda
+sonda:
+  %j = phi i64 [ %j0, %hash ], [ %jn, %prox ]
+  %s = phi i64 [ 0, %hash ], [ %sn, %prox ]
+  %pl = getelementptr i64, ptr %lugares, i64 %j
+  %l = load i64, ptr %pl
+  %vazio = icmp eq i64 %l, 0
+  br i1 %vazio, label %nao, label %olha_marca
+olha_marca:
+  %lm = lshr i64 %l, 32
+  %mesma = icmp eq i64 %lm, %marca
+  br i1 %mesma, label %confere, label %prox
+confere:
+  %i = and i64 %l, 4294967295
+  %i0 = add i64 %i, -1
+  %off = mul i64 %i0, %te
+  %e = getelementptr i8, ptr %entradas, i64 %off
+  %pen = getelementptr i8, ptr %e, i64 8
+  %en = load i64, ptr %pen
+  %pep = getelementptr i8, ptr %e, i64 16
+  %ep = load i64, ptr %pep
+  %ok1 = icmp eq i64 %en, %b
+  %ok2 = icmp eq i64 %ep, %pre
+  %ok = and i1 %ok1, %ok2
+  br i1 %ok, label %achou, label %prox
+achou:
+  %v = getelementptr i8, ptr %e, i64 24
+  ret ptr %v
+prox:
+  %jn1 = add i64 %j, 1
+  %jn = and i64 %jn1, %mascara
+  %sn = add i64 %s, 1
+  %mais = icmp ult i64 %sn, 8
+  br i1 %mais, label %sonda, label %nao
+nao:
+  ret ptr null
+}
+
 ; @nyx_dict_adianta: pede o lugar da chave k2 na tabela e a entrada da
 ; chave k1 (cujo lugar foi pedido voltas antes), com o mesmo hash de
 ; lugar_int no runtime: k * (chave1 | 1) + chave0, bits de cima. O lugar
@@ -3147,7 +3234,33 @@ impl<'a> Gen<'a> {
             let (a, b) = (self.new_tmp(), self.new_tmp());
             self.emit(&format!("{} = extractvalue %nyx.str {}, 0", a, key.op));
             self.emit(&format!("{} = extractvalue %nyx.str {}, 1", b, key.op));
-            format!("_str(ptr {}, ptr {}, i64 {}{})", d, a, b, line)
+            // primeiro o caminho curto, no próprio programa; se ele não
+            // achar, o runtime
+            let (r, nulo) = (self.new_tmp(), self.new_tmp());
+            self.emit(&format!(
+                "{} = call ptr @nyx_dict_texto_acha(ptr {}, ptr {}, i64 {})",
+                r, d, a, b
+            ));
+            self.emit(&format!("{} = icmp eq ptr {}, null", nulo, r));
+            let antes = self.cur_block.clone();
+            let lento = self.new_label("dict_runtime");
+            let fim = self.new_label("dict_achou");
+            self.terminate(&format!("br i1 {}, label %{}, label %{}", nulo, lento, fim));
+            self.start_block(&lento);
+            let t = self.new_tmp();
+            self.emit(&format!(
+                "{} = call ptr @nyx_dict_{}_str(ptr {}, ptr {}, i64 {}{})",
+                t, f, d, a, b, line
+            ));
+            let depois = self.cur_block.clone();
+            self.terminate(&format!("br label %{}", fim));
+            self.start_block(&fim);
+            let v = self.new_tmp();
+            self.emit(&format!(
+                "{} = phi ptr [ {}, %{} ], [ {}, %{} ]",
+                v, r, antes, t, depois
+            ));
+            return v;
         } else {
             format!("_int(ptr {}, i64 {}{})", d, key.op, line)
         };
@@ -3747,7 +3860,11 @@ impl<'a> Gen<'a> {
         if self.ty_of(c) != Type::F64 {
             return None;
         }
-        let cv = if c_primeiro { Some(self.expr(c).op) } else { None };
+        let cv = if c_primeiro {
+            Some(self.expr(c).op)
+        } else {
+            None
+        };
         let mut xv = self.expr(x).op;
         let yv = self.expr(y).op;
         let mut cv = match cv {
