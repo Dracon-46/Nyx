@@ -128,6 +128,11 @@ Dentro de chaves, comandos podem ser separados por quebra de linha ou `;`.
   número errado. Vale para `+ - * / // % ** <<` e para o `-x`.
 - Dividir `int` por zero (`/`, `//` ou `%`) para o programa. Com `float`, o
   resultado segue o padrão IEEE: `1.0 / 0.0` é `inf` e `0.0 / 0.0` é `nan`.
+- Com `float`, `a * b + c` (e `a * b - c`) pode virar uma instrução só do
+  processador (FMA), que multiplica e soma com um arredondamento só, em vez
+  de dois. O resultado fica igual ou mais perto do exato, mas pode mudar no
+  último dígito de uma máquina para outra (com e sem FMA, ou com
+  `--portatil`). O C faz o mesmo por padrão.
 - `x += 1` é o mesmo que `x = x + 1`, e vale igual para os outros compostos.
 - `and` e `or` só avaliam o lado direito quando necessário.
 

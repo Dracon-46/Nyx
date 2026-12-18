@@ -3367,9 +3367,12 @@ impl<'a> Gen<'a> {
         let t = self.new_tmp();
         let lt = llty(&a.ty);
         let inst = match (op, float) {
-            (Add, true) => format!("fadd double {}, {}", a.op, b.op),
-            (Sub, true) => format!("fsub double {}, {}", a.op, b.op),
-            (Mul, true) => format!("fmul double {}, {}", a.op, b.op),
+            // `contract`: o LLVM pode juntar `a * b + c` numa instrução só
+            // (FMA, multiplica e soma com um arredondamento só), como o C faz
+            // por padrão. Veja "float" na SPEC.
+            (Add, true) => format!("fadd contract double {}, {}", a.op, b.op),
+            (Sub, true) => format!("fsub contract double {}, {}", a.op, b.op),
+            (Mul, true) => format!("fmul contract double {}, {}", a.op, b.op),
             (Div, true) => format!("fdiv double {}, {}", a.op, b.op),
             (Rem, true) => format!("frem double {}, {}", a.op, b.op),
             (cmp, false) => {
