@@ -1,0 +1,15 @@
+# Muitos parâmetros, de tipos misturados
+func ficha(a: int, b: int, c: int, d: int, e: float, f: float, g: str, h: str, i: bool, j: bool, k: list[int], l: int, m: int, n: float, o: str, p: int) -> str:
+    soma = a + b + c + d + l + m + p
+    real = e + f + n
+    texto = g + h + o
+    if i and not j:
+        texto += "!"
+    return str(soma) + " " + str(real) + " " + texto + " " + str(len(k))
+
+func doze(a, b, c, d, e, f, g, h, i, j, k, l):
+    return a * 1 + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10 + k * 11 + l * 12
+
+print(ficha(1, 2, 3, 4, 0.5, 0.25, "a", "b", true, false, [1, 2, 3], 5, 6, 0.125, "c", 7))
+print(doze(1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1))
+print(doze(12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1))

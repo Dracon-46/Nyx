@@ -410,6 +410,7 @@ match t:
 | `len(x)`     | tamanho do texto em bytes, ou quantos itens a lista ou o dicionário tem |
 | `ord(c)`     | código Unicode de um caractere (`ord("A")` = 65)             |
 | `chr(n)`     | caractere de um código Unicode (`chr(65)` = `"A"`)           |
+| `sqrt(x)`    | raiz quadrada de um `float` (`sqrt(2.0)` = 1.4142135623730951); de um negativo dá `nan` |
 | `byte(t, i)` | o byte na posição `i` do texto, de 0 a 255 (`byte("A", 0)` = 65), sem criar texto novo |
 | `read_file(caminho)` | o arquivo inteiro, como `str`                        |
 | `write_file(caminho, texto)` | cria ou substitui o arquivo com o texto      |

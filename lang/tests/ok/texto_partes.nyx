@@ -1,0 +1,15 @@
+# s += a + b + c junta uma parte de cada vez (o resultado é o mesmo)
+s = ""
+for i in range(5):
+    s += str(i) + "," + chr(97 + i) + ";"
+print(s)
+t = "x"
+t = t + "y" + ("z" + "w")
+print(t)
+u = "ab"
+u += u + "c" + "d"
+print(u)
+grande = ""
+for i in range(300000):
+    grande += str(i % 10) + "-" + "abcdefghij"
+print(len(grande))

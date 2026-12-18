@@ -281,7 +281,7 @@ impl Confere<'_> {
 }
 
 /// Chama f com o nome de cada variável lida em e.
-fn lidas(e: &Expr, f: &mut dyn FnMut(&str)) {
+pub fn lidas(e: &Expr, f: &mut dyn FnMut(&str)) {
     match &e.kind {
         ExprKind::Var(n) => f(n),
         ExprKind::Unary(_, x) | ExprKind::Field(x, _) => lidas(x, f),

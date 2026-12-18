@@ -1,0 +1,1 @@
+3:5: erro: funções, structs e enums só podem ser definidos no nível de fora, não dentro de blocos

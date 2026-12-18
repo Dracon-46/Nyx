@@ -1,0 +1,19 @@
+# K-nucleotide: conta os pedaços de tamanho k de uma sequência de DNA
+func conta(s: str, k: int, alvo: str):
+    d: dict[str, int] = {}
+    for i in range(len(s) - k + 1):
+        w = s[i:i + k]
+        if w in d:
+            d[w] += 1
+        else:
+            d[w] = 1
+    print(k, len(d), d.get(alvo[0:k], 0))
+
+x = 42
+s = ""
+bases = "ACGT"
+for i in range(5000000):
+    x = (x * 1103515245 + 12345) % 2147483648
+    s += bases[(x >> 16) % 4]
+for k in [1, 2, 3, 4, 6]:
+    conta(s, k, "GGTATTTTAATT")

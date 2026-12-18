@@ -1,0 +1,9 @@
+37.25 3 Item(nome='caderno', preco=12.0, qtd=2)
+4
+{'caneta': 4, 'caderno': 2, 'régua': 4} true -1
+['caneta', 'caderno', 'régua'] [4, 2, 4]
+3.0
+7.0
+0.0
+1 [5, 3, 8] true true
+Nyx a 14 true é rápida Nyx!

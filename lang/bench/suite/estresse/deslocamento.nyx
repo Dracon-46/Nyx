@@ -1,0 +1,8 @@
+# Deslocamento: até 63 bits vale; 64 para o programa
+n = 62
+print(1 << n, -1 << 63, -16 >> 2, maior_bit(63))
+n += 2
+print(1 >> n)
+
+func maior_bit(k: int) -> int:
+    return (1 << (k - 1)) - 1 + (1 << (k - 1))

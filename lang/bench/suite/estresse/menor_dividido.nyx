@@ -1,0 +1,4 @@
+# O menor int dividido por -1 não cabe em 64 bits
+menor = -9223372036854775807 - 1
+print(menor / 1)
+print(menor / -1)

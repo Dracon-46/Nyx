@@ -1,0 +1,7 @@
+# Conversões de tipos
+print(int(3.9), int(-3.9), int("123"), int("-15"), int(1e15))
+print(float(7), float("2.5"), float("-0.125"), float("1e3"))
+print(str(42), str(-7), str(2.5), str(true), str(false), str(0.1 + 0.2))
+print(ord("A"), chr(97), ord("é"), chr(233), byte("Nyx", 1))
+print(len(str(1234567890)), str(10) + str(20), int(str(99) + "1"))
+print(float(int("7")) /// 2, int(float("2.75") * 4.0))

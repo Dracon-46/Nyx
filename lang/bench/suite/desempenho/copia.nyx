@@ -1,0 +1,14 @@
+# Cópia de blocos grandes: 10 milhões de inteiros copiados 30 vezes
+n = 10000000
+a: list[int] = []
+b: list[int] = []
+for i in range(n):
+    a.append(i % 1000)
+    b.append(0)
+s = 0
+for r in range(30):
+    a[r] = r * 3
+    for i in range(n):
+        b[i] = a[i]
+    s += b[(r * 7919) % n] + b[r]
+print(s)

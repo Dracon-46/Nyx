@@ -1,0 +1,3 @@
+# tipo trocado na mesma variável
+x = 1
+x = "um"

@@ -1,0 +1,1 @@
+2:1: erro: a função 'sinal' devolve int, mas pode chegar ao fim sem return

@@ -1,0 +1,7 @@
+# Expressões constantes: o compilador deve calcular antes de rodar
+s = 0
+for i in range(300000000):
+    segundos = 60 * 60 * 24 * 365
+    mascara = 2 ** 10 - 1
+    s += (segundos % 1000) + (i & mascara) - (1 << 4) * 3
+print(s)

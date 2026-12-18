@@ -1,0 +1,9 @@
+print(1e3)
+print(2.5e-3)
+print(6.02E+23)
+print(1_000e-1_0)
+x = 3
+e = 2
+print(x * e)
+print(1.5e2 + 0.5)
+print(4.84143144246472090e+00)

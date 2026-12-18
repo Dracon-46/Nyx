@@ -1,0 +1,12 @@
+# Formatação de números: 2 milhões de inteiros e 2 milhões de floats viram texto
+s = ""
+for i in range(2000000):
+    s += str(i * 7919 - 5000000000)
+    s += ","
+    s += str(float(i) + 0.125 * float(1 + i % 7))
+    s += ";"
+c = 0
+for ch in s:
+    if ch == "5":
+        c += 1
+print(len(s), c)

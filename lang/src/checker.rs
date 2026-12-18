@@ -95,7 +95,7 @@ fn is_generic(f: &FnDef) -> bool {
     f.params.iter().any(|(_, t)| t.is_none())
 }
 
-const BUILTINS: [&str; 14] = [
+const BUILTINS: [&str; 15] = [
     "print",
     "int",
     "float",
@@ -110,6 +110,7 @@ const BUILTINS: [&str; 14] = [
     "run",
     "range",
     "byte",
+    "sqrt",
 ];
 
 /// Nomes que uma struct não pode ter: os tipos que já existem.
@@ -1217,7 +1218,7 @@ impl<'a> Checker<'a> {
                 }
                 Ok(ret)
             }
-            "int" | "float" | "len" | "str" | "ord" | "chr" => {
+            "int" | "float" | "len" | "str" | "ord" | "chr" | "sqrt" => {
                 if args.len() != 1 {
                     return Err(err(format!("'{}' recebe exatamente 1 argumento", name)));
                 }
@@ -1237,6 +1238,7 @@ impl<'a> Checker<'a> {
                     "float" => (&[Type::I64, Type::Str], Type::F64),
                     "ord" => (&[Type::Str], Type::I64),
                     "chr" => (&[Type::I64], Type::Str),
+                    "sqrt" => (&[Type::F64], Type::F64),
                     _ => (&[Type::I64, Type::F64, Type::Bool, Type::Str], Type::Str), // str
                 };
                 if !accepts.contains(&t) {

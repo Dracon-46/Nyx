@@ -54,6 +54,7 @@
 #else
 #include <signal.h>
 #include <sys/random.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -955,6 +956,19 @@ static void pilha_estourou(int sinal) {
 }
 
 static void protege_pilha(void) {
+#ifdef __linux__
+    /* Pilha de até 64 MB, como no Windows (veja PILHA_MB em main.rs), em vez
+     * dos 8 MB que o Linux costuma dar: a recursão pode ir 8 vezes mais
+     * fundo. A pilha do programa principal cresce conforme é usada, até o
+     * limite que vale na hora (e o Linux deixa pelo menos 128 MB livres
+     * abaixo dela); a memória só é ocupada quando a recursão chega lá. */
+    struct rlimit lim;
+    const rlim_t quer = (rlim_t)64 << 20;
+    if (getrlimit(RLIMIT_STACK, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY && lim.rlim_cur < quer) {
+        lim.rlim_cur = (lim.rlim_max == RLIM_INFINITY || lim.rlim_max >= quer) ? quer : lim.rlim_max;
+        setrlimit(RLIMIT_STACK, &lim);
+    }
+#endif
     /* a função acima roda numa pilha separada, já que a normal acabou */
     stack_t pilha;
     pilha.ss_size = 64 * 1024;

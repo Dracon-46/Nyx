@@ -1,0 +1,1 @@
+2:5: erro: lista vazia precisa de tipo: escreva, por exemplo, nomes: list[str] = []

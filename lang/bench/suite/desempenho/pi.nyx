@@ -1,0 +1,7 @@
+# Pi pela série de Leibniz: divisão e soma de float
+s = 0.0
+sinal = 1.0
+for k in range(400000000):
+    s += sinal / float(2 * k + 1)
+    sinal = -sinal
+print(int(s * 4.0 * 100000000.0))

@@ -1,0 +1,42 @@
+# Laços aninhados: break, continue, while dentro de for, range com passo
+total = 0
+for i in range(10):
+    for j in range(10):
+        if j > i:
+            break
+        if (i + j) % 3 == 0:
+            continue
+        k = 0
+        while k < j:
+            total += 1
+            k += 1
+print(total)
+achou = -1
+for i in range(2, 100):
+    primo = true
+    for d in range(2, i):
+        if d * d > i:
+            break
+        if i % d == 0:
+            primo = false
+            break
+    if primo and i > 90:
+        achou = i
+        break
+print(achou)
+s = 0
+for i in range(100, 0, -7):
+    s += i
+print(s)
+pal = ""
+for ch in "nyx":
+    for n in [1, 2]:
+        pal += ch
+print(pal)
+dic = {"a": 1, "b": 2, "c": 3}
+for ka in dic:
+    for kb in dic:
+        if ka == kb:
+            continue
+        s += dic[ka] * dic[kb]
+print(s)
