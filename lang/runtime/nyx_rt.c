@@ -346,7 +346,7 @@ bool nyx_list_reserva(NyxList *l, int64_t tam_item, int64_t extra) {
 typedef struct {
     int64_t tamanho;     /* quantas chaves */
     int64_t chave_texto; /* 1: chaves str; 0: chaves int */
-    int64_t tam_chave;   /* 8 (int) ou 16 (str); o valor começa aqui */
+    int64_t tam_chave;   /* 8 (int) ou 24 (str, veja ChaveTexto); o valor começa aqui */
     int64_t tam_valor;   /* bytes de cada valor */
     int64_t tam_entrada; /* chave + valor, arredondado para múltiplo de 8 */
     int64_t cap;         /* quantas entradas cabem em `entradas` */
@@ -363,6 +363,17 @@ typedef struct {
     int64_t ult_k;
     uint64_t ult_j, ult_h;
 } NyxDict;
+
+/* Chave de texto numa entrada: o texto e os primeiros 8 bytes dele (com
+ * zeros depois do fim, se ele tem menos de 8). Comparar começa por `pre`, que
+ * já está na entrada; para textos de até 8 bytes (a maioria das chaves), `n`
+ * e `pre` iguais bastam, e os bytes do texto (em outro lugar da memória)
+ * nem são lidos. Os 16 primeiros bytes são um NyxStr, que o código gerado lê
+ * direto (nyx_dict_key_at). */
+typedef struct {
+    NyxStr s;
+    uint64_t pre;
+} ChaveTexto;
 
 /* Com 32 bits de marca, a tabela vai até 2^32 lugares; cheia até 2/3. */
 #define D_MAX_CHAVES 2000000000
@@ -455,7 +466,36 @@ static uint64_t rapido_int(int64_t k) {
     return dobra(h ^ P2, (uint64_t)k ^ P3);
 }
 
-static uint64_t rapido_texto(const char *p, int64_t n) {
+/* Os primeiros min(n, 8) bytes de p, com zeros no resto. Lê só bytes que
+ * existem: de 4 a 7, os 4 primeiros e os 4 últimos (que se sobrepõem, com os
+ * mesmos bytes nas mesmas posições); de 1 a 3, o primeiro, o do meio e o
+ * último. */
+static uint64_t prefixo(const char *p, int64_t n) {
+    const unsigned char *s = (const unsigned char *)p;
+    uint64_t m;
+    if (n >= 8) {
+        memcpy(&m, s, 8);
+    } else if (n >= 4) {
+        uint32_t a, b;
+        memcpy(&a, s, 4);
+        memcpy(&b, s + n - 4, 4);
+        m = (uint64_t)a | ((uint64_t)b << (8 * (n - 4)));
+    } else if (n > 0) {
+        m = (uint64_t)s[0] | ((uint64_t)s[n >> 1] << (8 * (n >> 1))) |
+            ((uint64_t)s[n - 1] << (8 * (n - 1)));
+    } else {
+        m = 0;
+    }
+    return m;
+}
+
+/* Hash rápido de um texto cujo prefixo (veja prefixo) é pre. Até 8 bytes,
+ * n e pre já são o texto inteiro: duas multiplicações. */
+static uint64_t rapido_texto(const char *p, int64_t n, uint64_t pre) {
+    if (n <= 8) {
+        uint64_t h = dobra(pre ^ chave1 ^ P2, chave0 ^ ((uint64_t)n * P0) ^ P3);
+        return dobra(h ^ P0, h ^ chave0 ^ P1);
+    }
     const unsigned char *s = (const unsigned char *)p;
     uint64_t h = chave0 ^ ((uint64_t)n * P0);
     int64_t i = 0;
@@ -483,8 +523,8 @@ static uint64_t rapido_texto(const char *p, int64_t n) {
     return dobra(h ^ P0, h ^ chave0 ^ P1);
 }
 
-/* Mesmos n bytes? Textos curtos (a maioria das chaves) são comparados aqui
- * mesmo, sem chamar memcmp. */
+/* Mesmos n bytes? Textos curtos são comparados aqui mesmo, sem chamar
+ * memcmp. */
 static int iguais(const char *a, const char *b, int64_t n) {
     if (n > 16) return memcmp(a, b, (size_t)n) == 0;
     for (int64_t i = 0; i < n; i++)
@@ -528,7 +568,7 @@ NyxDict *nyx_dict_new(int64_t chave_texto, int64_t tam_valor) {
     NyxDict *d = aloca(sizeof(NyxDict));
     d->tamanho = 0;
     d->chave_texto = chave_texto;
-    d->tam_chave = chave_texto ? (int64_t)sizeof(NyxStr) : 8;
+    d->tam_chave = chave_texto ? (int64_t)sizeof(ChaveTexto) : 8;
     d->tam_valor = tam_valor;
     d->tam_entrada = d->tam_chave + ((tam_valor + 7) / 8) * 8;
     d->cap = 8;
@@ -561,7 +601,13 @@ static uint64_t procura_int(NyxDict *d, uint64_t h, int64_t k) {
     }
 }
 
-static uint64_t procura_texto(NyxDict *d, uint64_t h, const char *p, int64_t n) {
+/* A chave c é o texto (p, n), de prefixo pre? Os 8 primeiros bytes já foram
+ * comparados por pre; só os depois deles são lidos. */
+static int mesma_chave(const ChaveTexto *c, const char *p, int64_t n, uint64_t pre) {
+    return c->s.n == n && c->pre == pre && (n <= 8 || iguais(c->s.p + 8, p + 8, n - 8));
+}
+
+static uint64_t procura_texto(NyxDict *d, uint64_t h, const char *p, int64_t n, uint64_t pre) {
     uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
     uint32_t marca = (uint32_t)(h >> 32);
     int64_t sondas = 0;
@@ -570,9 +616,8 @@ static uint64_t procura_texto(NyxDict *d, uint64_t h, const char *p, int64_t n) 
         uint64_t l = d->lugares[j];
         if (l == 0) return j;
         if ((uint32_t)(l >> 32) != marca) continue;
-        NyxStr c;
-        memcpy(&c, entrada(d, (int64_t)(uint32_t)l - 1), sizeof c);
-        if (c.n == n && iguais(c.p, p, n)) return j;
+        if (mesma_chave((const ChaveTexto *)entrada(d, (int64_t)(uint32_t)l - 1), p, n, pre))
+            return j;
     }
 }
 
@@ -678,15 +723,14 @@ static void *lugar_int(NyxDict *d, int64_t k, int cria) {
 
 static void *lugar_texto(NyxDict *d, const char *p, int64_t n, int cria) {
     /* a última chave achada: compara com a cópia que o dicionário guarda */
+    uint64_t pre = prefixo(p, n);
     if (d->ult_ok == 2) {
         uint64_t l = d->lugares[d->ult_j];
-        NyxStr c;
         char *e = entrada(d, (int64_t)(uint32_t)l - 1);
-        memcpy(&c, e, sizeof c);
-        if (c.n == n && iguais(c.p, p, n)) return e + sizeof(NyxStr);
+        if (mesma_chave((const ChaveTexto *)e, p, n, pre)) return e + sizeof(ChaveTexto);
     }
-    uint64_t h = d->forte ? hash_texto(p, n) : rapido_texto(p, n);
-    uint64_t j = procura_texto(d, h, p, n);
+    uint64_t h = d->forte ? hash_texto(p, n) : rapido_texto(p, n, pre);
+    uint64_t j = procura_texto(d, h, p, n, pre);
     if (d->longe && !d->forte) {
         fortalece(d);
         return lugar_texto(d, p, n, cria);
@@ -696,13 +740,13 @@ static void *lugar_texto(NyxDict *d, const char *p, int64_t n, int cria) {
         d->ult_ok = 2;
         d->ult_j = j;
     }
-    if (l != 0) return entrada(d, (int64_t)(uint32_t)l - 1) + sizeof(NyxStr);
+    if (l != 0) return entrada(d, (int64_t)(uint32_t)l - 1) + sizeof(ChaveTexto);
     if (!cria) return NULL;
     char *e = nova_entrada(d, j, h);
-    NyxStr c = {p, n};
+    ChaveTexto c = {{p, n}, pre};
     memcpy(e, &c, sizeof c);
     confere_carga(d);
-    return e + sizeof(NyxStr);
+    return e + sizeof(ChaveTexto);
 }
 
 /* d[k] = v: endereço onde guardar o valor (cria a chave se precisar). */
@@ -732,7 +776,8 @@ void *nyx_dict_value_at(NyxDict *d, int64_t i) { return entrada(d, i) + d->tam_c
 
 /* d.keys() e d.values(): listas novas, na ordem de inserção. */
 NyxList *nyx_dict_keys(NyxDict *d) {
-    int64_t tam = d->tam_chave;
+    /* chave de texto: só o NyxStr, sem o prefixo */
+    int64_t tam = d->chave_texto ? (int64_t)sizeof(NyxStr) : 8;
     NyxList *l = nyx_list_new(tam, d->tamanho);
     for (int64_t i = 0; i < d->tamanho; i++)
         memcpy(l->dados + i * tam, entrada(d, i), (size_t)tam);
