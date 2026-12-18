@@ -461,13 +461,15 @@ static uint64_t dobra(uint64_t a, uint64_t b) {
 #define P2 0x8ebc6af09c88c6e3ull
 #define P3 0x589965cc75374cc3ull
 
-/* Chave int: uma multiplicação por um número ímpar secreto (o hash
- * "multiplica e desloca"). A tabela usa só os bits de cima do resultado, e
- * cada um deles depende de todos os bits da chave. Sem conhecer chave0 e
+/* Chave int: k * a + b, com a (ímpar) e b secretos, e a tabela usando só os
+ * bits de cima do resultado: o hash "multiplica, soma e desloca", em que
+ * cada bit de cima depende de todos os bits da chave. Sem conhecer chave0 e
  * chave1, a chance de duas chaves caírem no mesmo lugar é a de um sorteio;
- * e, se mesmo assim uma busca for longe demais, vale o SipHash (acima). */
+ * e, se mesmo assim uma busca for longe demais, vale o SipHash (acima).
+ * Chaves em progressão (k, k + p, k + 2p...) caem em lugares com a mesma
+ * distância entre si, e o processador adianta a leitura deles. */
 static uint64_t rapido_int(int64_t k) {
-    return ((uint64_t)k ^ chave0) * (chave1 | 1);
+    return (uint64_t)k * (chave1 | 1) + chave0;
 }
 
 /* Os primeiros min(n, 8) bytes de p, com zeros no resto. Lê só bytes que
