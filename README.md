@@ -59,7 +59,7 @@ fora):
 | `espectral` | spectral-norm (float, funções)      |   154 |      154 |     156 |
 | `textos`    | juntar textos e percorrer letras    |    20 |       19 |      22 |
 | `collatz`   | desvios difíceis de prever          |   419 |      420 | **405** |
-| `dict_int`  | dicionário com chaves int           |    71 |       73 |      85 |
+| `dict_int`  | dicionário com chaves int           |    71 |       73 |  **50** |
 | `palavras`  | dicionário com chaves de texto      |    23 |       22 |      24 |
 
 Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
@@ -79,6 +79,9 @@ De onde vem a vantagem:
   erro na linha certa;
 - **marcas de memória** (TBAA): o LLVM sabe que o tamanho de uma lista e os
   itens dela nunca ocupam o mesmo lugar.
+- **leitura adiantada** (prefetch): num laço que procura `d[f(i)]` num
+  dicionário grande, cada volta já pede à memória o que as buscas de 20 e 40
+  voltas à frente vão ler, e elas não esperam a memória (`dict_int`).
 
 Para repetir: `bash lang/bench/roda.sh` (ou `roda.sh crivo fib` para alguns).
 Para ver em escala, `bash lang/bench/pesado.sh` roda os mesmos programas com

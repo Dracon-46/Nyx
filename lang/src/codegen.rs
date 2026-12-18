@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use crate::adianta;
 use crate::ast::*;
 use crate::checker::{Checked, MAIN};
 use crate::rapido::{self, Indice, Plano};
@@ -214,6 +215,15 @@ declare ptr @nyx_aloca(i64)
 declare nonnull ptr @nyx_str_junta(ptr, i64, ptr, i64)
 declare i32 @memcmp(ptr, ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+; Distâncias, em voltas, do prefetch dos dicionários (veja adianta.rs e
+; Gen::adianta): a entrada da chave de daqui a 20 voltas, o lugar da de
+; daqui a 40. Medidas em bench/dict_int: de 16/32 a 32/64 dá quase o mesmo.
+; Não são internal nem constant: o LLVM não pode saber que nunca mudam.
+@nyx_adianta_perto = global i64 20
+@nyx_adianta_longe = global i64 40
+@nyx_chave0 = external global i64
+@nyx_chave1 = external global i64
+declare void @llvm.prefetch.p0(ptr, i32, i32, i32)
 declare i64 @llvm.smax.i64(i64, i64)
 declare i64 @llvm.smin.i64(i64, i64)
 declare double @llvm.pow.f64(double, double)
@@ -935,6 +945,53 @@ entry:
   %menos_um = sext i1 %ajusta to i64
   %res = add i64 %q, %menos_um
   ret i64 %res
+}
+
+; Prefetch das buscas futuras num dicionário de chave int (veja
+; src/adianta.rs). @nyx_dict_grande: vale a pena? O runtime diz no campo 15
+; do NyxDict (adianta): só num dicionário grande, com o hash rápido. Outros
+; campos lidos: 4 tam_entrada, 6 entradas, 7 lugares, 8 bits.
+define internal i1 @nyx_dict_grande(ptr %d) alwaysinline {
+  %p = getelementptr i64, ptr %d, i64 15
+  %a = load i64, ptr %p
+  %vale = icmp ne i64 %a, 0
+  ret i1 %vale
+}
+
+; @nyx_dict_adianta: pede o lugar da chave k2 na tabela e a entrada da
+; chave k1 (cujo lugar foi pedido voltas antes), com o mesmo hash de
+; lugar_int no runtime: k * (chave1 | 1) + chave0, bits de cima. O lugar
+; lido está sempre dentro da tabela (o deslocamento deixa só `bits` bits); a
+; entrada pode ser de mentira (lugar vazio), mas prefetch nunca falha.
+define internal void @nyx_dict_adianta(ptr %d, i64 %k1, i64 %k2) alwaysinline {
+  %pbits = getelementptr i64, ptr %d, i64 8
+  %bits = load i64, ptr %pbits
+  %c1 = load i64, ptr @nyx_chave1
+  %a = or i64 %c1, 1
+  %b = load i64, ptr @nyx_chave0
+  %desloca = sub i64 64, %bits
+  %plug = getelementptr i64, ptr %d, i64 7
+  %lugares = load ptr, ptr %plug
+  %m2 = mul i64 %k2, %a
+  %h2 = add i64 %m2, %b
+  %j2 = lshr i64 %h2, %desloca
+  %p2 = getelementptr i64, ptr %lugares, i64 %j2
+  call void @llvm.prefetch.p0(ptr %p2, i32 0, i32 3, i32 1)
+  %m1 = mul i64 %k1, %a
+  %h1 = add i64 %m1, %b
+  %j1 = lshr i64 %h1, %desloca
+  %p1 = getelementptr i64, ptr %lugares, i64 %j1
+  %l1 = load i64, ptr %p1
+  %i1 = and i64 %l1, 4294967295
+  %i0 = add i64 %i1, -1
+  %pte = getelementptr i64, ptr %d, i64 4
+  %te = load i64, ptr %pte
+  %pent = getelementptr i64, ptr %d, i64 6
+  %entradas = load ptr, ptr %pent
+  %off = mul i64 %i0, %te
+  %e = getelementptr i8, ptr %entradas, i64 %off
+  call void @llvm.prefetch.p0(ptr %e, i32 0, i32 3, i32 1)
+  ret void
 }
 "#;
 
@@ -2005,6 +2062,9 @@ impl<'a> Gen<'a> {
             }
         };
         self.emit(&format!("store {} {}, ptr {}", lt, x, slot));
+        if let Some((_, _, step)) = &range {
+            self.adianta(var, &i, step, body);
+        }
         // continue vai para o passo (não para o teste), para o contador andar
         self.loops.push((passo.clone(), end.clone()));
         self.block(body);
@@ -2038,6 +2098,120 @@ impl<'a> Gen<'a> {
             self.terminate(&format!("br label %{}", test));
         }
         self.start_block(&end);
+    }
+
+    /// Adianta as buscas em dicionários grandes das próximas voltas (veja
+    /// adianta.rs): a entrada da chave de daqui a @nyx_adianta_perto voltas
+    /// e o lugar da de daqui a @nyx_adianta_longe. `i` é o valor desta volta.
+    fn adianta(&mut self, var: &str, i: &str, step: &str, body: &[Stmt]) {
+        let buscas = adianta::buscas(var, body, &|n| self.vars.get(n).map(|v| v.1.clone()));
+        if buscas.is_empty() {
+            return;
+        }
+        // A distância vem de uma variável global (que o LLVM não sabe ser
+        // fixa), lida dentro do bloco do prefetch. Com um número fixo, ele
+        // criava contadores a mais (i + 20, i + 40) e adiantava parte das
+        // contas para antes do teste: num dicionário pequeno, toda volta
+        // pagava por elas (bench: 10% mais lento).
+        let futuro = |g: &mut Self, global: &str| {
+            let (v, dp, f) = (g.new_tmp(), g.new_tmp(), g.new_tmp());
+            g.emit(&format!("{} = load i64, ptr {}", v, global));
+            g.emit(&format!("{} = mul i64 {}, {}", dp, step, v));
+            g.emit(&format!("{} = add i64 {}, {}", f, i, dp));
+            f
+        };
+        for b in buscas {
+            // as contas das chaves ficam depois do teste: num dicionário
+            // pequeno, a volta só paga o teste
+            let (slot, _) = self.vars[&b.dict].clone();
+            let (d, vale) = (self.new_tmp(), self.new_tmp());
+            self.emit(&format!("{} = load ptr, ptr {}", d, slot));
+            self.emit(&format!("{} = call i1 @nyx_dict_grande(ptr {})", vale, d));
+            let pede = self.new_label("adianta");
+            let segue = self.new_label("adianta_fim");
+            self.terminate(&format!(
+                "br i1 {}, label %{}, label %{}",
+                vale, pede, segue
+            ));
+            self.start_block(&pede);
+            let perto = futuro(self, "@nyx_adianta_perto");
+            let longe = futuro(self, "@nyx_adianta_longe");
+            let k1 = self.conta_solta(&b.chave, var, &perto);
+            let k2 = self.conta_solta(&b.chave, var, &longe);
+            self.emit(&format!(
+                "call void @nyx_dict_adianta(ptr {}, i64 {}, i64 {})",
+                d, k1, k2
+            ));
+            self.branch_to(&segue);
+            self.start_block(&segue);
+        }
+    }
+
+    /// A conta e (de adianta::buscas) com `var` valendo `iv`, sem conferir
+    /// estouro: o resultado só serve de palpite para um prefetch. Divisões
+    /// só por número fixo, que não é 0 nem -1 (adianta::buscas garante).
+    fn conta_solta(&mut self, e: &Expr, var: &str, iv: &str) -> String {
+        match &e.kind {
+            ExprKind::Int(c) => c.to_string(),
+            ExprKind::Var(n) if n == var => iv.to_string(),
+            ExprKind::Var(n) => {
+                let (slot, _) = self.vars[n].clone();
+                let t = self.new_tmp();
+                self.emit(&format!("{} = load i64, ptr {}", t, slot));
+                t
+            }
+            ExprKind::Unary(op, x) => {
+                let x = self.conta_solta(x, var, iv);
+                let t = self.new_tmp();
+                match op {
+                    UnOp::Neg => self.emit(&format!("{} = sub i64 0, {}", t, x)),
+                    _ => self.emit(&format!("{} = xor i64 {}, -1", t, x)),
+                }
+                t
+            }
+            ExprKind::Binary(op, l, r) => {
+                let a = self.conta_solta(l, var, iv);
+                let b = self.conta_solta(r, var, iv);
+                let t = self.new_tmp();
+                let inst = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    BinOp::BitAnd => "and",
+                    BinOp::BitOr => "or",
+                    BinOp::BitXor => "xor",
+                    BinOp::Div => "sdiv",
+                    BinOp::Rem => "srem",
+                    BinOp::Shl => "shl",
+                    BinOp::Shr => "ashr",
+                    BinOp::FloorDiv => {
+                        // como @nyx_floordiv_i64, sem conferir (b é fixo)
+                        let (q, rr, x, neg, aj, m1) = (
+                            self.new_tmp(),
+                            self.new_tmp(),
+                            self.new_tmp(),
+                            self.new_tmp(),
+                            self.new_tmp(),
+                            self.new_tmp(),
+                        );
+                        self.emit(&format!("{} = sdiv i64 {}, {}", q, a, b));
+                        self.emit(&format!("{} = srem i64 {}, {}", rr, a, b));
+                        self.emit(&format!("{} = xor i64 {}, {}", x, rr, b));
+                        self.emit(&format!("{} = icmp slt i64 {}, 0", neg, x));
+                        let tem = self.new_tmp();
+                        self.emit(&format!("{} = icmp ne i64 {}, 0", tem, rr));
+                        self.emit(&format!("{} = and i1 {}, {}", aj, tem, neg));
+                        self.emit(&format!("{} = sext i1 {} to i64", m1, aj));
+                        self.emit(&format!("{} = add i64 {}, {}", t, q, m1));
+                        return t;
+                    }
+                    _ => unreachable!("adianta::buscas só aceita essas operações"),
+                };
+                self.emit(&format!("{} = {} i64 {}, {}", t, inst, a, b));
+                t
+            }
+            _ => unreachable!("adianta::buscas só aceita contas de int"),
+        }
     }
 
     /// while comum: confere a condição antes de cada volta.
