@@ -1196,10 +1196,34 @@ static NyxStr copia(const char *buf, size_t n) {
     return s;
 }
 
+/* str(v): os dígitos de dois em dois, do fim para o começo, com uma
+ * tabela dos pares de 00 a 99 (metade das divisões, e sem o snprintf, que
+ * interpreta o formato a cada chamada). Até 8 caracteres, copia devolve a
+ * forma curta, sem usar memória. */
+static const char pares[201] = "00010203040506070809101112131415161718192021222324"
+                               "25262728293031323334353637383940414243444546474849"
+                               "50515253545556575859606162636465666768697071727374"
+                               "75767778798081828384858687888990919293949596979899";
+
 void nyx_str_from_i64(int64_t v, NyxStr *out) {
-    char buf[32];
-    int n = snprintf(buf, sizeof buf, "%lld", (long long)v);
-    *out = copia(buf, (size_t)n);
+    char buf[24];
+    char *fim = buf + sizeof buf, *p = fim;
+    /* -2^63 também: o negativo em uint64_t é o próprio 2^63 */
+    uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    while (u >= 100) {
+        uint64_t r = u % 100;
+        u /= 100;
+        p -= 2;
+        memcpy(p, pares + 2 * r, 2);
+    }
+    if (u >= 10) {
+        p -= 2;
+        memcpy(p, pares + 2 * u, 2);
+    } else {
+        *--p = (char)('0' + u);
+    }
+    if (v < 0) *--p = '-';
+    *out = copia(p, (size_t)(fim - p));
 }
 
 void nyx_str_from_f64(double v, NyxStr *out) {

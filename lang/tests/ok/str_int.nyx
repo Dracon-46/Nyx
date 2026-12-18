@@ -1,0 +1,7 @@
+# str(int): os dígitos, com sinal; até 8 caracteres o texto fica na forma
+# curta, de 9 em diante na longa
+m = -9223372036854775807 - 1
+for v in [0, 7, -1, 9, 10, 99, 100, 101, 999, 1000, 12345678, 123456789, -1234567, -12345678, 9223372036854775807, m, m + 1]:
+    s = str(v)
+    print(s, len(s), int(s) == v, s == "" + s)
+print(str(12) + str(34) == "1234", str(-5)[0], str(1000000000)[9])

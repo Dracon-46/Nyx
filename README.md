@@ -54,10 +54,10 @@ fora):
 | `crivo`     | crivo de Eratóstenes (50 milhões)   |   365 |      362 |     362 |
 | `matriz`    | multiplicar matrizes de float       |    17 |       14 |      14 |
 | `fannkuch`  | permutações em listas pequenas      |   150 |      159 |     152 |
-| `mandel`    | Mandelbrot (float)                  |   228 |      116 |     115 |
+| `mandel`    | Mandelbrot (float)                  |   225 |      116 |  **75** |
 | `quicksort` | ordenar 3 milhões de ints           |   212 |      213 |     226 |
 | `espectral` | spectral-norm (float, funções)      |   156 |      155 |     155 |
-| `textos`    | juntar textos e percorrer letras    |    19 |       19 |      20 |
+| `textos`    | juntar textos e percorrer letras    |    19 |       19 |  **12** |
 | `collatz`   | desvios difíceis de prever          |   420 |      424 | **406** |
 | `dict_int`  | dicionário com chaves int           |    77 |       77 |  **58** |
 | `palavras`  | dicionário com chaves de texto      |    19 |       19 |      20 |
@@ -83,6 +83,10 @@ De onde vem a vantagem:
   erro na linha certa;
 - **marcas de memória** (TBAA): o LLVM sabe que o tamanho de uma lista e os
   itens dela nunca ocupam o mesmo lugar.
+- **duas voltas ao mesmo tempo**: num laço em que cada volta repete contas
+  que esperam umas pelas outras (`mandel`: cada `zr` novo sai do anterior),
+  a Nyx roda as voltas x e x + 1 juntas, e as contas de uma enchem as
+  esperas da outra; cada conta continua na mesma ordem, com os mesmos bits;
 - **leitura adiantada** (prefetch): num laço que procura `d[f(i)]` num
   dicionário grande, cada volta já pede à memória o que as buscas de 20 e 40
   voltas à frente vão ler, e elas não esperam a memória (`dict_int`).

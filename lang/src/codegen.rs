@@ -10,6 +10,7 @@ use std::fmt::Write;
 use crate::adianta;
 use crate::ast::*;
 use crate::checker::{Checked, MAIN};
+use crate::intercala;
 use crate::ponteiros;
 use crate::rapido::{self, Indice, Plano};
 
@@ -34,6 +35,9 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
         pure: crate::pure::pure_functions(checked),
         rapido: None,
         ponteiros: None,
+        contadores_seguros: Vec::new(),
+        entrada_pos: 0,
+        n_extra: 0,
         divisao_exata: None,
     };
     let mut body = String::new();
@@ -1399,6 +1403,13 @@ struct Gen<'a> {
     /// Na cópia sem conferências de um laço de dois ponteiros (veja
     /// ponteiros.rs): as variáveis i e j, e as listas.
     ponteiros: Option<ponteiros::DoisPonteiros>,
+    /// `v + 1` que não estoura (contadores de um laço intercalado, veja
+    /// intercala.rs)
+    contadores_seguros: Vec<String>,
+    /// onde, em `out`, termina o bloco de entrada da função atual (para
+    /// criar variáveis a mais lá, veja nova_local)
+    entrada_pos: usize,
+    n_extra: usize,
     /// Enquanto calcula o lado `sim` de um `if x % k == 0` que virou select:
     /// (x, k). Ali x / k é exata.
     divisao_exata: Option<(String, i64)>,
@@ -1522,6 +1533,18 @@ impl<'a> Gen<'a> {
             let line = format!("store {} %p{}, ptr {}", llty(ty), i, slot);
             self.emit(&line);
         }
+        self.entrada_pos = self.out.len();
+    }
+
+    /// Uma variável a mais, criada no bloco de entrada da função (um alloca
+    /// no meio de um laço cresceria a pilha a cada volta).
+    fn nova_local(&mut self, ty: &Type) -> String {
+        let slot = format!("%x{}", self.n_extra);
+        self.n_extra += 1;
+        let linha = format!("  {} = alloca {}\n", slot, llty(ty));
+        self.out.insert_str(self.entrada_pos, &linha);
+        self.entrada_pos += linha.len();
+        slot
     }
 
     /// Inlining recursivo: o LLVM não cola uma função recursiva dentro dela
@@ -2022,6 +2045,65 @@ impl<'a> Gen<'a> {
             }
             _ => coll = Some(self.expr(iter)),
         }
+        // for ch in texto: o texto não muda, então o laço é um range de 0 a
+        // len(s) (que pode usar o laço rápido, com acumuladores conferidos
+        // uma vez só); o laço abre o texto uma vez (veja laco)
+        if let Some(c) = &coll
+            && c.ty == Type::Str
+            && self.rapido.is_none()
+        {
+            let n = self.new_tmp();
+            self.emit(&format!(
+                "{} = call i64 @nyx_texto_tam(%nyx.str {})",
+                n, c.op
+            ));
+            range = Some(("0".to_string(), n.clone(), "1".to_string()));
+            // a variável do laço rápido é o índice, que o corpo não vê
+            if let Some(plano) = self.planeja("#indice", body, true) {
+                let (ok, listas) = self.confere_rapido(&plano, "0", &n, None, Vec::new());
+                let rapido_l = self.new_label("laco_rapido");
+                let lento_l = self.new_label("laco_lento");
+                let fim = self.new_label("fim_laco");
+                self.terminate(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    ok, rapido_l, lento_l
+                ));
+                self.start_block(&rapido_l);
+                self.rapido = Some(Rapido {
+                    var: "#indice".to_string(),
+                    plano,
+                    listas,
+                });
+                self.laco(var, range.clone(), coll.clone(), body, true);
+                self.rapido = None;
+                self.branch_to(&fim);
+                self.start_block(&lento_l);
+                self.laco(var, range, coll, body, false);
+                self.branch_to(&fim);
+                self.start_block(&fim);
+                return;
+            }
+            self.laco(var, range, coll, body, false);
+            return;
+        }
+        // Duas voltas ao mesmo tempo (veja intercala.rs): range de passo 1.
+        if let Some((a, b, _)) = &range
+            && matches!(&iter.kind, ExprKind::Call(_, args) if args.len() <= 2)
+            && self.rapido.is_none()
+            && self.ponteiros.is_none()
+            && self.contadores_seguros.is_empty()
+        {
+            let vars = &self.vars;
+            let tipo_var = |n: &str| vars.get(n).map(|v| v.1.clone());
+            let tipo = |e: &Expr| self.ty_of(e);
+            let sigs = &self.checked.sigs;
+            let eh_funcao = |n: &str| sigs.contains_key(n);
+            if let Some(it) = intercala::detecta(var, body, &tipo_var, &tipo, &eh_funcao) {
+                let (a, b) = (a.clone(), b.clone());
+                self.for_intercalado(var, &a, &b, body, &it);
+                return;
+            }
+        }
         // Laço rápido (veja rapido.rs): range de 1 ou 2 números (passo 1).
         if let Some((a, b, _)) = &range
             && matches!(&iter.kind, ExprKind::Call(_, args) if args.len() <= 2)
@@ -2055,6 +2137,179 @@ impl<'a> Gen<'a> {
         self.laco(var, range, coll, body, false);
     }
 
+    /// `for var in range(a, b)` com duas voltas ao mesmo tempo (veja
+    /// intercala.rs). A volta x usa as variáveis de sempre; a volta x + 1,
+    /// cópias delas. Depois de cada par, as cópias voltam para as variáveis
+    /// de sempre (que ficam com os valores da última volta). Sobrando uma
+    /// volta no fim, ela roda sozinha, como sempre.
+    fn for_intercalado(
+        &mut self,
+        var: &str,
+        a: &str,
+        b: &str,
+        body: &[Stmt],
+        it: &intercala::Intercala,
+    ) {
+        let (xs, xt) = self.vars[var].clone();
+        // as cópias da volta x + 1
+        let mut copia: Vec<(String, (String, Type))> = Vec::new();
+        for n in std::iter::once(var.to_string())
+            .chain(it.locais.iter().cloned())
+            .chain(it.so_corpo.iter().cloned())
+        {
+            let t = self.vars[&n].1.clone();
+            let slot = self.nova_local(&t);
+            copia.push((n, (slot, t)));
+        }
+        let rodou = self.nova_local(&Type::Bool);
+        self.contadores_seguros = it.contadores.clone();
+        let cab = self.new_label("par");
+        let par = self.new_label("par_corpo");
+        let cauda = self.new_label("par_cauda");
+        let fim = self.new_label("fim_par");
+        let passo = self.new_label("par_passo");
+        let pre_bl = self.cur_block.clone();
+        self.terminate(&format!("br label %{}", cab));
+        self.start_block(&cab);
+        let (i, i2) = (self.new_tmp(), self.new_tmp());
+        self.emit(&format!(
+            "{} = phi i64 [ {}, %{} ], [ {}, %{} ]",
+            i, a, pre_bl, i2, passo
+        ));
+        let (c1, i1, c2) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
+        self.emit(&format!("{} = icmp slt i64 {}, {}", c1, i, b));
+        let tem_par = self.new_label("par_tem");
+        self.terminate(&format!("br i1 {}, label %{}, label %{}", c1, tem_par, fim));
+        self.start_block(&tem_par);
+        // i < b: i + 1 cabe
+        self.emit(&format!("{} = add nsw i64 {}, 1", i1, i));
+        self.emit(&format!("{} = icmp slt i64 {}, {}", c2, i1, b));
+        self.terminate(&format!("br i1 {}, label %{}, label %{}", c2, par, cauda));
+        // o par: x = i (variáveis de sempre) e x + 1 (cópias)
+        self.start_block(&par);
+        let lt = llty(&xt);
+        self.emit(&format!("store {} {}, ptr {}", lt, i, xs));
+        self.emit(&format!("store {} {}, ptr {}", lt, i1, copia[0].1.0));
+        self.emit(&format!("store i1 false, ptr {}", rodou));
+        let originais = self.troca_vars(&copia);
+        let copias = self.troca_vars(&originais);
+        // (troca_vars devolve o que estava antes: agora vars tem as
+        // originais de novo, e `copias` são as entradas das cópias)
+        self.block(it.pre);
+        let orig2 = self.troca_vars(&copias);
+        self.block(it.pre);
+        self.troca_vars(&orig2);
+        // as duas juntas, enquanto as duas continuam
+        let junto = self.new_label("par_junto");
+        let junto_2 = self.new_label("par_junto_2");
+        let junto_corpo = self.new_label("par_junto_corpo");
+        let sozinha = self.new_label("par_sozinha");
+        self.branch_to(&junto);
+        self.start_block(&junto);
+        let ca = self.expr(it.cond).op;
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            ca, junto_2, sozinha
+        ));
+        self.start_block(&junto_2);
+        let orig3 = self.troca_vars(&copias);
+        let cb = self.expr(it.cond).op;
+        self.troca_vars(&orig3);
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            cb, junto_corpo, sozinha
+        ));
+        self.start_block(&junto_corpo);
+        self.block(it.corpo);
+        let orig4 = self.troca_vars(&copias);
+        self.emit(&format!("store i1 true, ptr {}", rodou));
+        self.block(it.corpo);
+        self.troca_vars(&orig4);
+        self.branch_to(&junto);
+        // cada uma termina sozinha
+        self.start_block(&sozinha);
+        self.while_sozinho(it.cond, it.corpo, None);
+        let orig5 = self.troca_vars(&copias);
+        self.while_sozinho(it.cond, it.corpo, Some(&rodou));
+        self.troca_vars(&orig5);
+        // pos de x, depois de x + 1
+        self.block(it.pos);
+        let orig6 = self.troca_vars(&copias);
+        self.block(it.pos);
+        self.troca_vars(&orig6);
+        // as variáveis de sempre ficam com os valores de x + 1
+        let r = self.new_tmp();
+        self.emit(&format!("{} = load i1, ptr {}", r, rodou));
+        for (n, (slot, t)) in &copias {
+            let lt = llty(t);
+            let orig = self.vars[n].0.clone();
+            let v = self.new_tmp();
+            self.emit(&format!("{} = load {}, ptr {}", v, lt, slot));
+            if it.so_corpo.contains(n) {
+                // só se o while de x + 1 rodou; senão, fica a de x
+                let (o, s2) = (self.new_tmp(), self.new_tmp());
+                self.emit(&format!("{} = load {}, ptr {}", o, lt, orig));
+                self.emit(&format!(
+                    "{} = select i1 {}, {} {}, {} {}",
+                    s2, r, lt, v, lt, o
+                ));
+                self.emit(&format!("store {} {}, ptr {}", lt, s2, orig));
+            } else {
+                self.emit(&format!("store {} {}, ptr {}", lt, v, orig));
+            }
+        }
+        self.branch_to(&passo);
+        self.start_block(&passo);
+        // i + 1 < b: i + 2 cabe
+        self.emit(&format!("{} = add nsw i64 {}, 2", i2, i));
+        self.terminate(&format!("br label %{}", cab));
+        // sobrou uma volta: sozinha, como sempre
+        self.start_block(&cauda);
+        self.emit(&format!("store {} {}, ptr {}", lt, i, xs));
+        self.loops.push((fim.clone(), fim.clone()));
+        self.block(body);
+        self.loops.pop();
+        self.branch_to(&fim);
+        self.start_block(&fim);
+        self.contadores_seguros.clear();
+    }
+
+    /// Troca as entradas de `vars` pelas dadas; devolve as que estavam.
+    fn troca_vars(&mut self, novas: &[(String, (String, Type))]) -> Vec<(String, (String, Type))> {
+        novas
+            .iter()
+            .map(|(n, e)| {
+                let velho = self
+                    .vars
+                    .insert(n.clone(), e.clone())
+                    .expect("variável existe");
+                (n.clone(), velho)
+            })
+            .collect()
+    }
+
+    /// while sem break nem continue (o de um laço intercalado); se `rodou`,
+    /// marca nela que o corpo rodou.
+    fn while_sozinho(&mut self, cond: &Expr, corpo: &[Stmt], rodou: Option<&str>) {
+        let test = self.new_label("sozinho");
+        let body_l = self.new_label("sozinho_corpo");
+        let end = self.new_label("fim_sozinho");
+        self.branch_to(&test);
+        self.start_block(&test);
+        let c = self.expr(cond);
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            c.op, body_l, end
+        ));
+        self.start_block(&body_l);
+        if let Some(r) = rodou {
+            self.emit(&format!("store i1 true, ptr {}", r));
+        }
+        self.block(corpo);
+        self.branch_to(&test);
+        self.start_block(&end);
+    }
+
     /// O laço em si, depois de calculado o range ou a coleção. `rapido`: a
     /// cópia rápida, em que o range tem passo 1 e foi conferido antes.
     fn laco(
@@ -2075,6 +2330,19 @@ impl<'a> Gen<'a> {
         let (start, step) = match &range {
             Some((a, _, s)) => (a.clone(), s.clone()),
             None => ("0".to_string(), "1".to_string()),
+        };
+        // texto: aberto uma vez, antes do laço (a forma curta vai para buf)
+        let bytes_texto = match &coll {
+            Some(c) if c.ty == Type::Str => {
+                let buf = self.nova_local(&Type::I64);
+                let p = self.new_tmp();
+                self.emit(&format!(
+                    "{} = call ptr @nyx_texto_abre(%nyx.str {}, ptr {})",
+                    p, c.op, buf
+                ));
+                Some(p)
+            }
+            _ => None,
         };
         let pre = self.cur_block.clone();
         self.terminate(&format!("br label %{}", test));
@@ -2131,11 +2399,15 @@ impl<'a> Gen<'a> {
                 let x = self.new_tmp();
                 match &c.ty {
                     Type::Str => {
-                        let b = self.new_tmp();
+                        // 0 <= i < len(s): o byte existe
+                        let p = bytes_texto.clone().expect("texto aberto antes do laço");
+                        let (q, b8, b) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
                         self.emit(&format!(
-                            "{} = call i64 @nyx_texto_byte(%nyx.str {}, i64 {})",
-                            b, c.op, i
+                            "{} = getelementptr inbounds i8, ptr {}, i64 {}",
+                            q, p, i
                         ));
+                        self.emit(&format!("{} = load i8, ptr {}", b8, q));
+                        self.emit(&format!("{} = zext i8 {} to i64", b, b8));
                         self.emit(&format!("{} = call %nyx.str @nyx_texto_um(i64 {})", x, b));
                     }
                     Type::Dict(..) => {
@@ -2971,6 +3243,13 @@ impl<'a> Gen<'a> {
     /// Na cópia rápida: esta conta com int tem resultado conhecido (veja
     /// rapido::faixa), então não precisa conferir estouro?
     fn sem_conferir(&self, e: &Expr) -> bool {
+        if let ExprKind::Binary(BinOp::Add, x, um) = &e.kind
+            && let ExprKind::Var(v) = &x.kind
+            && matches!(um.kind, ExprKind::Int(1))
+            && self.contadores_seguros.contains(v)
+        {
+            return true;
+        }
         if let Some(p) = &self.ponteiros
             && let ExprKind::Binary(op, x, um) = &e.kind
             && let ExprKind::Var(v) = &x.kind
@@ -4299,12 +4578,15 @@ impl<'a> Gen<'a> {
     fn call(&mut self, id: usize, line: usize, name: &str, args: &[Expr], ty: Type) -> Val {
         match name {
             "print" => {
-                for (i, a) in args.iter().enumerate() {
+                // primeiro calcula todos os argumentos, depois imprime (como
+                // no Python): em print(f(), g()), se g também imprime, a
+                // linha de g sai antes desta
+                let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
+                for (i, v) in vals.iter().enumerate() {
                     if i > 0 {
                         self.emit("call void @nyx_print_sep()");
                     }
-                    let v = self.expr(a);
-                    self.print_value(&v, false);
+                    self.print_value(v, false);
                 }
                 self.emit("call void @nyx_print_end()");
                 Val {

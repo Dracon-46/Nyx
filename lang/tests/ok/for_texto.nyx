@@ -1,0 +1,25 @@
+# for ch in texto: o texto é aberto uma vez antes do laço, e contagens são
+# conferidas de uma vez (laço rápido). Textos curtos (forma curta, até 8
+# bytes), longos e vazios.
+for s in ["", "7", "a7b7", "77777777", "777777777", "x7y7z7w7v7u7t7s7r7"]:
+    c = 0
+    n = 0
+    for ch in s:
+        if ch == "7":
+            c += 1
+        n += 2
+    print(len(s), c, n)
+t = ""
+for i in range(1000):
+    t += str(i)
+c = 0
+for ch in t:
+    if ch == "7":
+        c += 1
+    if ch == "9":
+        c -= 3
+print(c)
+ult = "?"
+for ch in "fim":
+    ult = ch
+print(ult)

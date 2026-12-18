@@ -1,0 +1,12 @@
+# print calcula todos os argumentos antes de imprimir, como no Python
+func f(x: int) -> int:
+    print("dentro", x)
+    return x * 10
+
+print(f(1), f(2))
+l = [1]
+func cresce(l: list[int]) -> int:
+    l.append(2)
+    return len(l)
+
+print(l, cresce(l))
