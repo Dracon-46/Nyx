@@ -1,0 +1,509 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Nyx",
+  "scopeName": "source.nyx",
+  "fileTypes": [
+    "nyx"
+  ],
+  "patterns": [
+    {
+      "include": "#instrucao"
+    }
+  ],
+  "repository": {
+    "instrucao": {
+      "comment": "Tudo que pode aparecer numa linha de código. A ordem importa: as regras mais específicas vêm antes.",
+      "patterns": [
+        { "include": "#comentario" },
+        { "include": "#import" },
+        { "include": "#definicao-func" },
+        { "include": "#definicao-struct" },
+        { "include": "#definicao-enum" },
+        { "include": "#case" },
+        { "include": "#anotacao-variavel" },
+        { "include": "#expressao" }
+      ]
+    },
+    "expressao": {
+      "comment": "Valores, nomes, chamadas e operadores.",
+      "patterns": [
+        { "include": "#comentario" },
+        { "include": "#texto-f" },
+        { "include": "#texto" },
+        { "include": "#numero" },
+        { "include": "#palavra-chave" },
+        { "include": "#constante" },
+        { "include": "#variante-enum" },
+        { "include": "#chamada-metodo" },
+        { "include": "#propriedade" },
+        { "include": "#chamada-embutida" },
+        { "include": "#tipo-embutido" },
+        { "include": "#chamada" },
+        { "include": "#operador" },
+        { "include": "#pontuacao" }
+      ]
+    },
+    "comentario": {
+      "comment": "# até o fim da linha.",
+      "match": "(#).*$",
+      "name": "comment.line.number-sign.nyx",
+      "captures": {
+        "1": { "name": "punctuation.definition.comment.nyx" }
+      }
+    },
+    "escape": {
+      "comment": "Escapes aceitos pelo lexer: \\n \\t \\\\ \\\" \\0 (e \\r, que o runtime escreve). Qualquer outra barra é erro.",
+      "patterns": [
+        {
+          "match": "\\\\[nt\\\\\"0r]",
+          "name": "constant.character.escape.nyx"
+        },
+        {
+          "match": "\\\\.",
+          "name": "invalid.illegal.unknown-escape.nyx"
+        }
+      ]
+    },
+    "texto": {
+      "comment": "Texto entre aspas duplas, numa linha só.",
+      "name": "string.quoted.double.nyx",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.nyx" }
+      },
+      "end": "(\")|(\\n|$)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.string.end.nyx" },
+        "2": { "name": "invalid.illegal.unclosed-string.nyx" }
+      },
+      "patterns": [
+        { "include": "#escape" }
+      ]
+    },
+    "texto-f": {
+      "comment": "f\"...{expressão}...\": as expressões entre chaves são código Nyx; {{ e }} escrevem uma chave.",
+      "name": "string.interpolated.nyx",
+      "begin": "\\b(f)(\")",
+      "beginCaptures": {
+        "1": { "name": "storage.type.string.nyx" },
+        "2": { "name": "punctuation.definition.string.begin.nyx" }
+      },
+      "end": "(\")|(\\n|$)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.string.end.nyx" },
+        "2": { "name": "invalid.illegal.unclosed-string.nyx" }
+      },
+      "patterns": [
+        { "include": "#escape" },
+        {
+          "match": "\\{\\{|\\}\\}",
+          "name": "constant.character.escape.nyx"
+        },
+        {
+          "name": "meta.interpolation.nyx",
+          "contentName": "meta.embedded.expression.nyx",
+          "begin": "\\{",
+          "beginCaptures": {
+            "0": { "name": "punctuation.section.interpolation.begin.nyx" }
+          },
+          "end": "\\}|(?=\"|$)",
+          "endCaptures": {
+            "0": { "name": "punctuation.section.interpolation.end.nyx" }
+          },
+          "patterns": [
+            { "include": "#expressao-no-texto-f" }
+          ]
+        },
+        {
+          "match": "\\}",
+          "name": "invalid.illegal.brace.nyx"
+        }
+      ]
+    },
+    "expressao-no-texto-f": {
+      "comment": "Dentro das chaves de um f-texto: as mesmas regras das expressões, menos os textos (uma aspa ali fecha o f-texto).",
+      "patterns": [
+        { "include": "#numero" },
+        { "include": "#palavra-chave" },
+        { "include": "#constante" },
+        { "include": "#variante-enum" },
+        { "include": "#chamada-metodo" },
+        { "include": "#propriedade" },
+        { "include": "#chamada-embutida" },
+        { "include": "#tipo-embutido" },
+        { "include": "#chamada" },
+        { "include": "#operador" },
+        {
+          "begin": "\\(",
+          "end": "\\)|(?=\"|$)",
+          "beginCaptures": { "0": { "name": "punctuation.parenthesis.begin.nyx" } },
+          "endCaptures": { "0": { "name": "punctuation.parenthesis.end.nyx" } },
+          "patterns": [ { "include": "#expressao-no-texto-f" } ]
+        },
+        {
+          "begin": "\\[",
+          "end": "\\]|(?=\"|$)",
+          "beginCaptures": { "0": { "name": "punctuation.definition.list.begin.nyx" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.list.end.nyx" } },
+          "patterns": [ { "include": "#expressao-no-texto-f" } ]
+        },
+        { "include": "#pontuacao-simples" }
+      ]
+    },
+    "numero": {
+      "comment": "Inteiros e decimais. _ separa os dígitos (1_000_000) e o expoente é opcional (1e9, 2.5e-3).",
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}_.])\\d[\\d_]*\\.\\d[\\d_]*(?:[eE][+-]?\\d[\\d_]*)?(?![\\p{L}\\p{N}_])",
+          "name": "constant.numeric.float.nyx"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_.])\\d[\\d_]*[eE][+-]?\\d[\\d_]*(?![\\p{L}\\p{N}_])",
+          "name": "constant.numeric.float.nyx"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_])\\d[\\d_]*(?![\\p{L}\\p{N}_])",
+          "name": "constant.numeric.integer.nyx"
+        }
+      ]
+    },
+    "palavra-chave": {
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}_.])(if|elif|else|while|for|break|continue|return|match|case|pass)(?![\\p{L}\\p{N}_])",
+          "name": "keyword.control.nyx"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_.])(import)(?![\\p{L}\\p{N}_])",
+          "name": "keyword.control.import.nyx"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_.])(and|or|not|in)(?![\\p{L}\\p{N}_])",
+          "name": "keyword.operator.logical.nyx"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_.])(func)(?![\\p{L}\\p{N}_])",
+          "name": "storage.type.function.nyx"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_.])(struct)(?![\\p{L}\\p{N}_])",
+          "name": "storage.type.struct.nyx"
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_.])(enum)(?![\\p{L}\\p{N}_])",
+          "name": "storage.type.enum.nyx"
+        }
+      ]
+    },
+    "constante": {
+      "match": "(?<![\\p{L}\\p{N}_.])(true|false)(?![\\p{L}\\p{N}_])",
+      "name": "constant.language.boolean.nyx"
+    },
+    "tipo-embutido": {
+      "comment": "Tipos da linguagem quando não são chamados (int(x) é uma função embutida).",
+      "match": "(?<![\\p{L}\\p{N}_.])(int|float|bool|str|list|dict)(?![\\p{L}\\p{N}_])",
+      "name": "support.type.nyx"
+    },
+    "tipo": {
+      "comment": "Um tipo escrito numa anotação: embutido, list[T], dict[K, V] ou o nome de uma struct/enum.",
+      "patterns": [
+        { "include": "#tipo-embutido" },
+        {
+          "match": "(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*",
+          "name": "entity.name.type.nyx"
+        },
+        {
+          "match": "\\[",
+          "name": "punctuation.definition.type.begin.nyx"
+        },
+        {
+          "match": "\\]",
+          "name": "punctuation.definition.type.end.nyx"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.type.nyx"
+        }
+      ]
+    },
+    "chamada-embutida": {
+      "comment": "Funções embutidas, só quando chamadas: uma variável chamada `time` continua sendo variável.",
+      "match": "(?<![\\p{L}\\p{N}_.])(print|len|str|int|float|bool|ord|chr|byte|sqrt|read_file|write_file|args|run|exit|range|sin|cos|tan|asin|acos|atan|atan2|log|log2|log10|exp|pow|floor|ceil|round|abs|min|max|random|randint|seed|time|clock)(?=\\s*\\()",
+      "name": "support.function.builtin.nyx"
+    },
+    "chamada": {
+      "comment": "nome(...) : chamada de função ou construtor de struct.",
+      "match": "((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.call.nyx" }
+      }
+    },
+    "chamada-metodo": {
+      "comment": "valor.metodo(...) : append, pop, get, keys, values...",
+      "match": "(\\.)\\s*((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "punctuation.accessor.nyx" },
+        "2": { "name": "entity.name.function.member.nyx" }
+      }
+    },
+    "propriedade": {
+      "comment": "valor.campo",
+      "match": "(\\.)\\s*((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)",
+      "captures": {
+        "1": { "name": "punctuation.accessor.nyx" },
+        "2": { "name": "variable.other.property.nyx" }
+      }
+    },
+    "variante-enum": {
+      "comment": "Enum.Variante : o enum começa com maiúscula, como no resto do código Nyx.",
+      "match": "(?<![\\p{L}\\p{N}_.])([A-Z](?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(\\.)\\s*([A-Z](?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)",
+      "captures": {
+        "1": { "name": "entity.name.type.enum.nyx" },
+        "2": { "name": "punctuation.accessor.nyx" },
+        "3": { "name": "variable.other.enummember.nyx" }
+      }
+    },
+    "import": {
+      "comment": "import pasta.modulo",
+      "match": "^\\s*(import)\\s+((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_.]|[^\\x00-\\x7F])*)",
+      "captures": {
+        "1": { "name": "keyword.control.import.nyx" },
+        "2": { "name": "entity.name.namespace.nyx" }
+      }
+    },
+    "definicao-func": {
+      "comment": "func nome(a: int, b) -> tipo:",
+      "name": "meta.function.nyx",
+      "begin": "(?<![\\p{L}\\p{N}_.])(func)\\s+((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "storage.type.function.nyx" },
+        "2": { "name": "entity.name.function.nyx" },
+        "3": { "name": "punctuation.definition.parameters.begin.nyx" }
+      },
+      "end": "(\\))\\s*(?:(->)\\s*([^:{#]*?))?\\s*(?=[:{]|#|$)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.parameters.end.nyx" },
+        "2": { "name": "punctuation.separator.annotation.result.nyx" },
+        "3": { "patterns": [ { "include": "#tipo" } ] }
+      },
+      "patterns": [
+        { "include": "#comentario" },
+        {
+          "comment": "parâmetro com tipo",
+          "match": "((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(:)\\s*((?:[^,)\\[]|\\[[^\\]]*(?:\\[[^\\]]*\\][^\\]]*)*\\])+)",
+          "captures": {
+            "1": { "name": "variable.parameter.nyx" },
+            "2": { "name": "punctuation.separator.annotation.nyx" },
+            "3": { "patterns": [ { "include": "#tipo" } ] }
+          }
+        },
+        {
+          "comment": "parâmetro sem tipo (função genérica)",
+          "match": "(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*",
+          "name": "variable.parameter.nyx"
+        },
+        {
+          "match": ",",
+          "name": "punctuation.separator.parameters.nyx"
+        }
+      ]
+    },
+    "campo": {
+      "comment": "nome: tipo (campo de struct ou de variante de enum)",
+      "match": "((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(:)\\s*((?:[^,;)}#\\[]|\\[[^\\]]*(?:\\[[^\\]]*\\][^\\]]*)*\\])+)",
+      "captures": {
+        "1": { "name": "variable.other.property.nyx" },
+        "2": { "name": "punctuation.separator.annotation.nyx" },
+        "3": { "patterns": [ { "include": "#tipo" } ] }
+      }
+    },
+    "definicao-struct": {
+      "patterns": [
+        {
+          "comment": "struct Nome { campo: tipo; ... }",
+          "name": "meta.struct.nyx",
+          "begin": "^\\s*(struct)\\s+((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(\\{)",
+          "beginCaptures": {
+            "1": { "name": "storage.type.struct.nyx" },
+            "2": { "name": "entity.name.type.struct.nyx" },
+            "3": { "name": "punctuation.section.block.begin.nyx" }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": { "name": "punctuation.section.block.end.nyx" }
+          },
+          "patterns": [
+            { "include": "#comentario" },
+            { "include": "#campo" },
+            { "match": ";", "name": "punctuation.terminator.nyx" }
+          ]
+        },
+        {
+          "comment": "struct Nome: e os campos indentados nas linhas seguintes",
+          "name": "meta.struct.nyx",
+          "begin": "^\\s*(struct)\\s+((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(:)",
+          "beginCaptures": {
+            "1": { "name": "storage.type.struct.nyx" },
+            "2": { "name": "entity.name.type.struct.nyx" },
+            "3": { "name": "punctuation.section.block.begin.nyx" }
+          },
+          "while": "^(?:\\s+|\\s*$)",
+          "patterns": [
+            { "include": "#comentario" },
+            { "include": "#campo" }
+          ]
+        }
+      ]
+    },
+    "variante-definida": {
+      "comment": "Variante dentro da definição do enum: Nome ou Nome(campo: tipo, ...).",
+      "patterns": [
+        {
+          "begin": "((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(\\()",
+          "beginCaptures": {
+            "1": { "name": "variable.other.enummember.nyx" },
+            "2": { "name": "punctuation.definition.parameters.begin.nyx" }
+          },
+          "end": "\\)",
+          "endCaptures": {
+            "0": { "name": "punctuation.definition.parameters.end.nyx" }
+          },
+          "patterns": [
+            { "include": "#campo" },
+            { "match": ",", "name": "punctuation.separator.nyx" }
+          ]
+        },
+        {
+          "match": "(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*",
+          "name": "variable.other.enummember.nyx"
+        }
+      ]
+    },
+    "definicao-enum": {
+      "patterns": [
+        {
+          "comment": "enum Nome { A; B(x: int) }",
+          "name": "meta.enum.nyx",
+          "begin": "^\\s*(enum)\\s+((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(\\{)",
+          "beginCaptures": {
+            "1": { "name": "storage.type.enum.nyx" },
+            "2": { "name": "entity.name.type.enum.nyx" },
+            "3": { "name": "punctuation.section.block.begin.nyx" }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": { "name": "punctuation.section.block.end.nyx" }
+          },
+          "patterns": [
+            { "include": "#comentario" },
+            { "include": "#variante-definida" },
+            { "match": ";", "name": "punctuation.terminator.nyx" }
+          ]
+        },
+        {
+          "comment": "enum Nome: e as variantes indentadas nas linhas seguintes",
+          "name": "meta.enum.nyx",
+          "begin": "^\\s*(enum)\\s+((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(:)",
+          "beginCaptures": {
+            "1": { "name": "storage.type.enum.nyx" },
+            "2": { "name": "entity.name.type.enum.nyx" },
+            "3": { "name": "punctuation.section.block.begin.nyx" }
+          },
+          "while": "^(?:\\s+|\\s*$)",
+          "patterns": [
+            { "include": "#comentario" },
+            { "include": "#variante-definida" }
+          ]
+        }
+      ]
+    },
+    "case": {
+      "comment": "case Enum.Variante(a, _) | ... : padrões de um match.",
+      "name": "meta.case.nyx",
+      "begin": "(?<![\\p{L}\\p{N}_.])(case)(?![\\p{L}\\p{N}_])",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.nyx" }
+      },
+      "end": "(:)|(?=\\{|#|$)",
+      "endCaptures": {
+        "1": { "name": "punctuation.separator.colon.nyx" }
+      },
+      "patterns": [
+        {
+          "match": "(?<![\\p{L}\\p{N}_])_(?![\\p{L}\\p{N}_])",
+          "name": "variable.language.wildcard.nyx"
+        },
+        {
+          "match": "\\|",
+          "name": "keyword.operator.pattern.nyx"
+        },
+        { "include": "#variante-enum" },
+        { "include": "#texto" },
+        { "include": "#numero" },
+        { "include": "#constante" },
+        {
+          "match": "(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*",
+          "name": "variable.other.binding.nyx"
+        },
+        { "include": "#operador" },
+        { "include": "#pontuacao-simples" }
+      ]
+    },
+    "anotacao-variavel": {
+      "comment": "nome: tipo = valor (o tipo só é reconhecido se for embutido ou começar com maiúscula).",
+      "match": "^\\s*(?!(?:if|elif|else|while|for|func|struct|enum|match|case|return|import)(?![\\p{L}\\p{N}_]))((?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*)\\s*(:)\\s*((?:int|float|bool|str|list|dict|[A-Z])(?:[^=#]*?))\\s*(?==|#|$)",
+      "captures": {
+        "1": { "name": "variable.other.readwrite.nyx" },
+        "2": { "name": "punctuation.separator.annotation.nyx" },
+        "3": { "patterns": [ { "include": "#tipo" } ] }
+      }
+    },
+    "operador": {
+      "patterns": [
+        {
+          "match": "->",
+          "name": "punctuation.separator.annotation.result.nyx"
+        },
+        {
+          "match": "///=|//=|\\*\\*=|<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=",
+          "name": "keyword.operator.assignment.compound.nyx"
+        },
+        {
+          "match": "<<|>>|&|\\||\\^|~",
+          "name": "keyword.operator.bitwise.nyx"
+        },
+        {
+          "match": "==|!=|<=|>=|<|>",
+          "name": "keyword.operator.comparison.nyx"
+        },
+        {
+          "match": "///|//|\\*\\*|\\+|-|\\*|/|%",
+          "name": "keyword.operator.arithmetic.nyx"
+        },
+        {
+          "match": "=",
+          "name": "keyword.operator.assignment.nyx"
+        }
+      ]
+    },
+    "pontuacao-simples": {
+      "patterns": [
+        { "match": ",", "name": "punctuation.separator.element.nyx" },
+        { "match": ":", "name": "punctuation.separator.colon.nyx" },
+        { "match": ";", "name": "punctuation.terminator.statement.nyx" },
+        { "match": "\\.", "name": "punctuation.accessor.nyx" }
+      ]
+    },
+    "pontuacao": {
+      "patterns": [
+        { "include": "#pontuacao-simples" },
+        { "match": "\\(", "name": "punctuation.parenthesis.begin.nyx" },
+        { "match": "\\)", "name": "punctuation.parenthesis.end.nyx" },
+        { "match": "\\[", "name": "punctuation.definition.list.begin.nyx" },
+        { "match": "\\]", "name": "punctuation.definition.list.end.nyx" },
+        { "match": "\\{", "name": "punctuation.section.block.begin.nyx" },
+        { "match": "\\}", "name": "punctuation.section.block.end.nyx" }
+      ]
+    }
+  }
+}

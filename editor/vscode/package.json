@@ -1,0 +1,174 @@
+{
+  "name": "nyx",
+  "displayName": "Nyx",
+  "description": "Suporte à linguagem Nyx: cores, snippets, erros do compilador no editor e comandos para rodar e compilar.",
+  "version": "0.1.0",
+  "publisher": "nyx-lang",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Dracon-46/Nyx"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters"
+  ],
+  "keywords": [
+    "nyx",
+    "linguagem",
+    "compilador"
+  ],
+  "icon": "imagens/nyx.png",
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:nyx"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "nyx",
+        "aliases": [
+          "Nyx",
+          "nyx"
+        ],
+        "extensions": [
+          ".nyx"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./imagens/arquivo-nyx.svg",
+          "dark": "./imagens/arquivo-nyx.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nyx",
+        "scopeName": "source.nyx",
+        "path": "./syntaxes/nyx.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "nyx",
+        "path": "./snippets/nyx.json"
+      }
+    ],
+    "configuration": {
+      "title": "Nyx",
+      "properties": {
+        "nyx.caminhoCompilador": {
+          "type": "string",
+          "default": "nyx",
+          "markdownDescription": "Caminho do compilador da Nyx. O padrão, `nyx`, procura o programa no PATH. Exemplo: `C:/dev/Nyx/lang/target/release/nyx.exe`."
+        },
+        "nyx.diagnosticos.ativos": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mostra no editor os erros de compilação (roda `nyx ir` ao abrir e ao salvar o arquivo)."
+        },
+        "nyx.diagnosticos.aoDigitar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Também confere o arquivo enquanto você digita, compilando uma cópia temporária depois de uma pausa."
+        },
+        "nyx.diagnosticos.esperaMs": {
+          "type": "number",
+          "default": 600,
+          "minimum": 100,
+          "description": "Quanto tempo esperar (em milissegundos) depois da última tecla antes de conferir o arquivo."
+        },
+        "nyx.salvarAntesDeRodar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Salva o arquivo antes de rodar ou compilar."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[nyx]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 4,
+        "editor.detectIndentation": false,
+        "files.encoding": "utf8"
+      }
+    },
+    "commands": [
+      {
+        "command": "nyx.rodar",
+        "title": "Rodar arquivo",
+        "category": "Nyx",
+        "icon": "$(play)"
+      },
+      {
+        "command": "nyx.compilar",
+        "title": "Compilar arquivo",
+        "category": "Nyx",
+        "icon": "$(package)"
+      },
+      {
+        "command": "nyx.conferir",
+        "title": "Conferir erros do arquivo",
+        "category": "Nyx"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "nyx.rodar",
+          "when": "editorLangId == nyx"
+        },
+        {
+          "command": "nyx.compilar",
+          "when": "editorLangId == nyx"
+        },
+        {
+          "command": "nyx.conferir",
+          "when": "editorLangId == nyx"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "nyx.rodar",
+          "when": "resourceLangId == nyx",
+          "group": "navigation@0"
+        },
+        {
+          "command": "nyx.compilar",
+          "when": "resourceLangId == nyx",
+          "group": "navigation@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "nyx.rodar",
+          "when": "resourceLangId == nyx",
+          "group": "nyx@1"
+        },
+        {
+          "command": "nyx.compilar",
+          "when": "resourceLangId == nyx",
+          "group": "nyx@2"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "nyx.rodar",
+        "key": "ctrl+f5",
+        "mac": "cmd+f5",
+        "when": "editorLangId == nyx && !inDebugMode"
+      },
+      {
+        "command": "nyx.compilar",
+        "key": "ctrl+shift+f5",
+        "mac": "cmd+shift+f5",
+        "when": "editorLangId == nyx && !inDebugMode"
+      }
+    ]
+  }
+}
