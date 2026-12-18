@@ -48,19 +48,19 @@ fora):
 
 | Programa    | O que mede                          | C -O2 | C native | Nyx     |
 |-------------|-------------------------------------|------:|---------:|--------:|
-| `fib`       | recursão (`fib(40)`)                |   257 |      251 |  **13** |
-| `arvores`   | alocar árvores binárias             |   128 |      125 |  **23** |
-| `laco`      | laço com conta simples              |    99 |       65 |  **62** |
-| `crivo`     | crivo de Eratóstenes (50 milhões)   |   335 |      329 | **328** |
-| `matriz`    | multiplicar matrizes de float       |    17 |       12 |      14 |
-| `fannkuch`  | permutações em listas pequenas      |   151 |      158 |     157 |
-| `mandel`    | Mandelbrot (float)                  |   227 |      116 |     127 |
-| `quicksort` | ordenar 3 milhões de ints           |   213 |      212 |     237 |
-| `espectral` | spectral-norm (float, funções)      |   156 |      155 |     182 |
+| `fib`       | recursão (`fib(40)`)                |   254 |      260 |  **13** |
+| `arvores`   | alocar árvores binárias             |   126 |      120 |  **23** |
+| `laco`      | laço com conta simples              |    99 |       64 |  **62** |
+| `crivo`     | crivo de Eratóstenes (50 milhões)   |   333 |      323 | **323** |
+| `matriz`    | multiplicar matrizes de float       |    19 |       12 |      14 |
+| `fannkuch`  | permutações em listas pequenas      |   149 |      158 |     156 |
+| `mandel`    | Mandelbrot (float)                  |   227 |      116 |     119 |
+| `quicksort` | ordenar 3 milhões de ints           |   213 |      211 |     226 |
+| `espectral` | spectral-norm (float, funções)      |   156 |      154 | **154** |
 | `textos`    | juntar textos e percorrer letras    |    19 |       19 |      23 |
-| `collatz`   | desvios difíceis de prever          |   420 |      429 |     520 |
-| `dict_int`  | dicionário com chaves int           |    75 |       76 |     128 |
-| `palavras`  | dicionário com chaves de texto      |    20 |       20 |      56 |
+| `collatz`   | desvios difíceis de prever          |   421 |      423 |     512 |
+| `dict_int`  | dicionário com chaves int           |    74 |       74 |     108 |
+| `palavras`  | dicionário com chaves de texto      |    21 |       20 |      57 |
 
 Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
 que falta. Os dicionários da Nyx usam um hash com chave secreta sorteada a
@@ -81,6 +81,8 @@ De onde vem a vantagem:
   itens dela nunca ocupam o mesmo lugar.
 
 Para repetir: `bash lang/bench/roda.sh` (ou `roda.sh crivo fib` para alguns).
+Para ver em escala, `bash lang/bench/pesado.sh` roda os mesmos programas com
+números bem maiores (uns 20 segundos cada no C).
 
 ## Como usar
 
