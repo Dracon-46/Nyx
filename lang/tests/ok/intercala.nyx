@@ -1,0 +1,33 @@
+# Laços que rodam duas voltas ao mesmo tempo (src/intercala.rs): pre, um
+# while de contas que nunca param o programa, e pos. O que o programa vê
+# tem que ser o de sempre: a ordem dos prints, os valores das variáveis
+# depois do laço, e as voltas em que o while não roda.
+func conta(a: int, b: int) -> int:
+    total = 0
+    t = -1.0
+    z = 0.0
+    k = 0
+    x = 0
+    for x in range(a, b):
+        z = float(x) * 0.15
+        k = 0
+        while k < 7 and z < 3.0:
+            t = z * 1.5 - 0.25
+            z = t * 1.0001 + 0.5
+            k += 1
+        total += k
+        if k == 0:
+            print("parado", x)
+        else:
+            print(x, k, z)
+    print("depois", x, k, z, t, total)
+    return total
+
+s = 0
+for a in range(0, 3):
+    for b in range(a, a + 6):
+        s += conta(a, b + 2)
+print(s)
+v1 = conta(5, 5)
+v2 = conta(5, 3)
+print(v1, v2)

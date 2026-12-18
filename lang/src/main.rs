@@ -14,6 +14,7 @@ mod checker;
 mod codegen;
 mod dump;
 mod error;
+mod intercala;
 mod lexer;
 mod loader;
 mod parser;
