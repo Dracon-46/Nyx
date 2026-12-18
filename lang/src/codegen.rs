@@ -3535,10 +3535,7 @@ impl<'a> Gen<'a> {
                     self.new_label("chr_fim"),
                 );
                 self.emit(&format!("{} = icmp ult i64 {}, 128", asc, v.op));
-                self.terminate(&format!(
-                    "br i1 {}, label %{}, label %{}",
-                    asc, l_asc, l_rt
-                ));
+                self.terminate(&format!("br i1 {}, label %{}, label %{}", asc, l_asc, l_rt));
                 self.start_block(&l_asc);
                 self.emit(&format!(
                     "{} = getelementptr inbounds [128 x i8], ptr @nyx.ascii, i64 0, i64 {}",
