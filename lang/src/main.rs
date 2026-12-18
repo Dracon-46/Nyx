@@ -17,6 +17,7 @@ mod error;
 mod lexer;
 mod loader;
 mod parser;
+mod ponteiros;
 mod pure;
 mod rapido;
 

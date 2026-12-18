@@ -10,6 +10,7 @@ use std::fmt::Write;
 use crate::adianta;
 use crate::ast::*;
 use crate::checker::{Checked, MAIN};
+use crate::ponteiros;
 use crate::rapido::{self, Indice, Plano};
 
 /// `files`: o nome de cada arquivo do programa, para os erros em tempo de
@@ -32,6 +33,7 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
         printer_code: String::new(),
         pure: crate::pure::pure_functions(checked),
         rapido: None,
+        ponteiros: None,
         divisao_exata: None,
     };
     let mut body = String::new();
@@ -1394,6 +1396,9 @@ struct Gen<'a> {
     /// Enquanto gera a cópia rápida de um laço (veja rapido.rs): o que foi
     /// conferido antes dele. Fora disso, None.
     rapido: Option<Rapido>,
+    /// Na cópia sem conferências de um laço de dois ponteiros (veja
+    /// ponteiros.rs): as variáveis i e j, e as listas.
+    ponteiros: Option<ponteiros::DoisPonteiros>,
     /// Enquanto calcula o lado `sim` de um `if x % k == 0` que virou select:
     /// (x, k). Ali x / k é exata.
     divisao_exata: Option<(String, i64)>,
@@ -1688,6 +1693,11 @@ impl<'a> Gen<'a> {
                 let tipo = |n: &str| vars.get(n).map(|(_, t)| t.clone());
                 let contador = rapido::contador_while(cond, body, &tipo);
                 if self.rapido.is_none()
+                    && self.ponteiros.is_none()
+                    && let Some(p) = ponteiros::detecta(cond, body, &tipo)
+                {
+                    self.while_ponteiros(cond, body, p);
+                } else if self.rapido.is_none()
                     && let Some(w) = contador
                     && let Some(plano) = self.planeja(&w.var, &body[..body.len() - 1], false)
                 {
@@ -2302,6 +2312,53 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Laço de dois ponteiros (veja ponteiros.rs): se i >= 0 e j < len(L)
+    /// para cada lista L na entrada, roda a cópia sem conferir os índices
+    /// L[i], L[j] nem os passos; senão, o while comum.
+    fn while_ponteiros(&mut self, cond: &Expr, body: &[Stmt], p: ponteiros::DoisPonteiros) {
+        let (i0, j0) = (self.new_tmp(), self.new_tmp());
+        let (si, sj) = (self.vars[&p.i].0.clone(), self.vars[&p.j].0.clone());
+        self.emit(&format!("{} = load i64, ptr {}", i0, si));
+        self.emit(&format!("{} = load i64, ptr {}", j0, sj));
+        let mut ok = self.new_tmp();
+        self.emit(&format!("{} = icmp sge i64 {}, 0", ok, i0));
+        for l in &p.listas {
+            let ls = self.vars[l].0.clone();
+            let (lp, pn, n, c, e) = (
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+            );
+            self.emit(&format!("{} = load ptr, ptr {}", lp, ls));
+            self.emit(&format!(
+                "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
+                pn, lp
+            ));
+            self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM_LE));
+            self.emit(&format!("{} = icmp slt i64 {}, {}", c, j0, n));
+            self.emit(&format!("{} = and i1 {}, {}", e, ok, c));
+            ok = e;
+        }
+        let rapido_l = self.new_label("ponteiros");
+        let lento_l = self.new_label("ponteiros_lento");
+        let fim = self.new_label("fim_ponteiros");
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            ok, rapido_l, lento_l
+        ));
+        self.start_block(&rapido_l);
+        self.ponteiros = Some(p);
+        self.while_normal(cond, body);
+        self.ponteiros = None;
+        self.branch_to(&fim);
+        self.start_block(&lento_l);
+        self.while_normal(cond, body);
+        self.branch_to(&fim);
+        self.start_block(&fim);
+    }
+
     /// while comum: confere a condição antes de cada volta.
     fn while_normal(&mut self, cond: &Expr, body: &[Stmt]) {
         let test = self.new_label("while");
@@ -2848,6 +2905,31 @@ impl<'a> Gen<'a> {
         let ExprKind::Var(nome) = &lista.kind else {
             return None;
         };
+        // laço de dois ponteiros, na cópia conferida antes (ponteiros.rs)
+        if let Some(p) = &self.ponteiros
+            && let ExprKind::Var(v) = &indice.kind
+            && (*v == p.i || *v == p.j)
+            && p.listas.contains(nome)
+        {
+            let (ls, vs) = (self.vars[nome].0.clone(), self.vars[v].0.clone());
+            let (l, dados, iv, q) = (
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+            );
+            self.emit(&format!("{} = load ptr, ptr {}", l, ls));
+            self.emit(&format!("{} = load ptr, ptr {}{}", dados, l, TB_DADOS));
+            self.emit(&format!("{} = load i64, ptr {}", iv, vs));
+            self.emit(&format!(
+                "{} = getelementptr inbounds {}, ptr {}, i64 {}",
+                q,
+                llty(elem),
+                dados,
+                iv
+            ));
+            return Some(q);
+        }
         let r = self.rapido.as_ref()?;
         let chave = format!("{}[{}]", nome, rapido::chave(indice));
         let (dados, base) = r.listas.get(&chave)?.clone();
@@ -2889,6 +2971,15 @@ impl<'a> Gen<'a> {
     /// Na cópia rápida: esta conta com int tem resultado conhecido (veja
     /// rapido::faixa), então não precisa conferir estouro?
     fn sem_conferir(&self, e: &Expr) -> bool {
+        if let Some(p) = &self.ponteiros
+            && let ExprKind::Binary(op, x, um) = &e.kind
+            && let ExprKind::Var(v) = &x.kind
+            && matches!(um.kind, ExprKind::Int(1))
+            && ((*op == BinOp::Add && *v == p.i) || (*op == BinOp::Sub && *v == p.j))
+        {
+            // os passos do laço de dois ponteiros (veja ponteiros.rs)
+            return true;
+        }
         self.rapido
             .as_ref()
             .is_some_and(|r| rapido::faixa(e, &r.var, r.plano.contador_max).is_some())

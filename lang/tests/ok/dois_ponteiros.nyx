@@ -1,0 +1,52 @@
+# Laços de dois ponteiros (`while i < j:` terminando em i += 1 e j -= 1):
+# conferidos uma vez antes do laço (src/ponteiros.rs). O resultado tem que
+# ser o de sempre.
+a: list[int] = []
+for k in range(10):
+    a.append(k)
+
+# inverte cada pedaço [i, j]
+s = 0
+for ini in range(10):
+    for fim in range(ini, 10):
+        b: list[int] = []
+        for x in a:
+            b.append(x)
+        i = ini
+        j = fim
+        while i < j:
+            t = b[i]
+            b[i] = b[j]
+            b[j] = t
+            j -= 1
+            i += 1
+        for k in range(10):
+            s = s * 3 % 1000000007 + b[k]
+print(s)
+
+# duas listas, <=, if, break e continue
+c = [5, 1, 4, 2, 3, 9, 8]
+d = [0, 0, 0, 0, 0, 0, 0]
+i = 0
+j = 6
+while i <= j:
+    if c[i] > c[j]:
+        d[i] = c[j]
+        d[j] = c[i]
+    else:
+        d[i] = c[i] + 100
+        d[j] = c[j] + 100
+    if c[i] == 4:
+        break
+    i += 1
+    j -= 1
+print(d, i, j)
+
+# o laço nem roda
+i = 5
+j = 2
+while i < j:
+    a[i] = 0
+    i += 1
+    j -= 1
+print(a[2], a[5], i, j)

@@ -1,0 +1,10 @@
+a = [1, 2, 3]
+i = 0
+j = 3
+while i < j:
+    t = a[i]
+    a[i] = a[j]
+    a[j] = t
+    i += 1
+    j -= 1
+print(a)
