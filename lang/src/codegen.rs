@@ -142,9 +142,9 @@ const TBAA: &str = "
 !9003 = !{!9012, !9012, i64 0}
 !9004 = !{!9013, !9013, i64 0}
 !9005 = !{!9014, !9014, i64 0}
-!9100 = !{}
 !9101 = !{i8 0, i8 2}
 !9102 = !{i64 0, i64 72057594037927937}
+!9103 = !{!\"branch_weights\", i32 2000, i32 1}
 ";
 
 const RUNTIME_DECLS: &str = "
@@ -2300,14 +2300,28 @@ impl<'a> Gen<'a> {
         ));
         if !(ok1 == "true" && ok2 == "true") {
             let (bom, ruim) = (self.new_label("if_ok"), self.new_label("if_estouro"));
-            // !unpredictable: o LLVM não parte este desvio em dois (um deles
-            // pelo lado escolhido do if, que o processador erraria metade
-            // das vezes); fica um desvio só, pelo estouro, que quase nunca
-            // acontece.
+            let frio = self.new_label("if_confere");
+            // O desvio de toda volta pergunta só "as duas contas cabem?", que
+            // quase sempre dá sim e não depende do lado escolhido do if (que
+            // o processador erraria metade das vezes, num caso como o de
+            // Collatz). Se alguma não cabe, um caminho raro confere se era
+            // a escolhida. Em Collatz, isso é uma comparação por volta em vez
+            // de quatro instruções juntando "x é ímpar" com "3 * x + 1 cabe".
+            let ambos = match (ok1.as_str(), ok2.as_str()) {
+                ("true", _) => ok2.clone(),
+                (_, "true") => ok1.clone(),
+                _ => {
+                    let t = self.new_tmp();
+                    self.emit(&format!("{} = and i1 {}, {}", t, ok1, ok2));
+                    t
+                }
+            };
             self.terminate(&format!(
-                "br i1 {}, label %{}, label %{}, !unpredictable !9100",
-                ok, bom, ruim
+                "br i1 {}, label %{}, label %{}, !prof !9103",
+                ambos, bom, frio
             ));
+            self.start_block(&frio);
+            self.terminate(&format!("br i1 {}, label %{}, label %{}", ok, bom, ruim));
             self.start_block(&ruim);
             let linha = self.new_tmp();
             self.emit(&format!(
