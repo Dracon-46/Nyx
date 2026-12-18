@@ -277,8 +277,15 @@ char *nyx_str_junta(const char *pa, int64_t na, const char *pb, int64_t nb) {
 
 /* ---------- listas ---------- */
 
+/* Uma lista nunca passa de 2^56 itens (a memória de um x86-64 ou ARM64 nem
+ * chega a tanto). O código gerado conta com isso: o tamanho lido de uma lista
+ * fica sempre em [0, 2^56], então i + 1 depois de um lista[i] que deu certo
+ * nunca estoura, e o LLVM tira essa conferência sozinho. */
+#define LISTA_MAX ((int64_t)1 << 56)
+
 /* Lista nova com n itens (o código gerado preenche os itens depois). */
 NyxList *nyx_list_new(int64_t tam_item, int64_t n) {
+    if (n < 0 || n > LISTA_MAX) memoria_esgotada();
     NyxList *l = aloca(sizeof(NyxList));
     l->capacidade = n < 4 ? 4 : n;
     l->tamanho = n;
@@ -289,8 +296,9 @@ NyxList *nyx_list_new(int64_t tam_item, int64_t n) {
 /* Lista cheia: dobra a capacidade. Dobrar faz cada append custar, na média,
  * uma cópia de item só, por mais que a lista cresça. */
 void nyx_list_grow(NyxList *l, int64_t tam_item) {
-    if (l->capacidade > INT64_MAX / 2) memoria_esgotada();
+    if (l->capacidade >= LISTA_MAX) memoria_esgotada();
     int64_t nova = l->capacidade * 2;
+    if (nova > LISTA_MAX) nova = LISTA_MAX;
     char *dados = realloc(l->dados, bytes(nova, tam_item));
     if (!dados) memoria_esgotada();
     l->dados = dados;
@@ -304,8 +312,10 @@ void nyx_list_grow(NyxList *l, int64_t tam_item) {
 bool nyx_list_reserva(NyxList *l, int64_t tam_item, int64_t extra) {
     if (extra < 0 || l->tamanho > INT64_MAX - extra) return false;
     int64_t precisa = l->tamanho + extra;
+    if (precisa > LISTA_MAX) return false;
     if (precisa <= l->capacidade) return true;
-    int64_t nova = l->capacidade > INT64_MAX / 2 ? INT64_MAX : l->capacidade * 2;
+    int64_t nova = l->capacidade * 2;
+    if (nova > LISTA_MAX) nova = LISTA_MAX;
     if (nova < precisa) nova = precisa;
     if (tam_item > 0 && nova > INT64_MAX / tam_item) return false;
     char *dados = realloc(l->dados, (size_t)(nova * tam_item));

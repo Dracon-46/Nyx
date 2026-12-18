@@ -244,7 +244,7 @@ Os bytes são UTF-8, e tamanho e posições contam **bytes**: `"á"` ocupa 2.
 s = "Nyx rápida"
 len(s)          # 11
 s[0]            # "N"       (texto de 1 byte)
-s[-1]           # "a"       (negativo conta do fim)
+s[-1]           # "a"       (número fixo negativo conta do fim)
 s[0:3]          # "Nyx"     (pedaço, como no Python)
 s[4:]           # "rápida"
 s[:3]           # "Nyx"
@@ -254,7 +254,10 @@ s += "!"        # junta no fim
 ```
 
 - Índice fora do texto para o programa: `erro na linha 3: índice 3 fora do
-  texto de tamanho 3`. Pedaços nunca dão erro: os limites são ajustados ao
+  texto de tamanho 3`.
+- Só um número fixo negativo escrito no código (`s[-1]`, `s[-2]`) conta do
+  fim. Um índice calculado que dá negativo (`s[i - 1]` com `i` = 0) é erro,
+  como qualquer outro índice fora do texto: contar do fim esconderia o bug. Pedaços nunca dão erro: os limites são ajustados ao
   texto, como no Python.
 - `"ab" in s` diz se um texto aparece dentro do outro.
 - Juntar textos cria memória nova. Na v0, essa memória não é liberada.
@@ -268,7 +271,7 @@ escreve `list[int]`, `list[str]`, `list[list[float]]`...
 l = [10, 20, 30]        # list[int]
 len(l)                  # 3
 l[0]                    # 10
-l[-1]                   # 30      (negativo conta do fim)
+l[-1]                   # 30      (número fixo negativo conta do fim)
 l[1] = 25               # troca um item
 l[0] += 5               # conta num item
 l.append(40)            # põe no fim
@@ -281,6 +284,8 @@ nomes: list[str] = []   # lista vazia precisa do tipo
   `b.append(1)` aparece nas duas. Passar uma lista para uma função também.
 - Índice fora da lista ou `pop()` numa lista vazia param o programa com a
   linha do erro.
+- Como nos textos, só um número fixo negativo (`l[-1]`) conta do fim; um
+  índice calculado que dá negativo é erro.
 - `print` mostra textos dentro de listas entre aspas: `['Ana', 'Bia']`.
 - A lista cresce dobrando de capacidade, então `append` custa, na média, uma
   cópia de item só. Na v0, a memória das listas não é liberada.

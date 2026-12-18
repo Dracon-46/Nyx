@@ -1,0 +1,10 @@
+# Índice negativo: só um número fixo escrito no código conta do fim.
+l = [10, 20, 30]
+print(l[-1], l[-3], l[0])
+l[-1] = 99
+l[-2] += 5
+print(l)
+s = "Nyx"
+print(s[-1], s[-3], byte(s, -1))
+m = [[1, 2], [3, 4]]
+print(m[-1][-1])
