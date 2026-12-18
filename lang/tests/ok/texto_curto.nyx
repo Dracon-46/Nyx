@@ -1,0 +1,44 @@
+# Textos de até 8 bytes ficam na forma curta (bytes no lugar do endereço).
+# Aqui, os mesmos textos feitos de jeitos diferentes têm de ser iguais, nas
+# bordas de 8 e 9 bytes.
+a = "abcd" + "efgh"
+print(a == "abcdefgh", len(a))
+b = a + "i"
+print(b == "abcdefghi", len(b), b)
+longo = "abcdefghij"
+print(longo[0:8] == "abcdefgh", longo[2:5], longo[5:5] == "", longo[0:10] == longo)
+print(longo[9], a[7], a[-1], longo[-10])
+print(chr(0) != "", len(chr(0)), chr(65) + chr(66) == "AB")
+print(str(12345678) == "12345678", str(123456789) == "123456789", str(true) == "true")
+print("abc" < "abd", "ab" < "abc", "abcdefghi" > "abcdefgh", "b" > "abcdefghijk")
+print("cd" in "abcdef", "xyz" in "abcdefghijklmnop", "jkl" in "abcdefghijklmnop", "" in "ab")
+print(int("42") + 1, float("2.5") * 2.0, ord("A"), ord("é"), len("é"), chr(233) == "é")
+print(["ab", "abcdefghijk", ""])
+d: dict[str, int] = {}
+d["abc"] = 1
+d["abcdefghijkl"] = 2
+d["ab" + "c"] += 10
+d["abcdef" + "ghijkl"] += 20
+d[longo[0:3]] += 100
+print(d, d["abc"], len(d))
+for k in d:
+    print(k, len(k))
+s = ""
+for i in range(12):
+    s += chr(97 + i)
+    if len(s) == 8 or len(s) == 9:
+        print(s, s == "abcdefghi"[0:len(s)])
+c = 0
+for ch in "banana!!x":
+    if ch == "a":
+        c += 1
+print(c)
+func tipo(t: str) -> int:
+    match t:
+        case "curto":
+            return 1
+        case "bem comprido":
+            return 2
+        case _:
+            return 0
+print(tipo("cur" + "to"), tipo("bem " + "comprido"), tipo(""))

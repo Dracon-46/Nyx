@@ -142,9 +142,9 @@ const TBAA: &str = "
 !9003 = !{!9012, !9012, i64 0}
 !9004 = !{!9013, !9013, i64 0}
 !9005 = !{!9014, !9014, i64 0}
-!9100 = !{}
 !9101 = !{i8 0, i8 2}
 !9102 = !{i64 0, i64 72057594037927937}
+!9103 = !{!\"branch_weights\", i32 2000, i32 1}
 ";
 
 const RUNTIME_DECLS: &str = "
@@ -167,7 +167,6 @@ declare double @nyx_str_to_f64(ptr, i64, i64)
 declare i64 @nyx_ord(ptr, i64, i64)
 declare void @nyx_chr(i64, i64, ptr)
 ; chr() de 0 a 127: cada byte é ele mesmo (veja \"chr\" em builtin)
-@nyx.ascii = private unnamed_addr constant [128 x i8] c\"\\00\\01\\02\\03\\04\\05\\06\\07\\08\\09\\0A\\0B\\0C\\0D\\0E\\0F\\10\\11\\12\\13\\14\\15\\16\\17\\18\\19\\1A\\1B\\1C\\1D\\1E\\1F\\20\\21\\22\\23\\24\\25\\26\\27\\28\\29\\2A\\2B\\2C\\2D\\2E\\2F\\30\\31\\32\\33\\34\\35\\36\\37\\38\\39\\3A\\3B\\3C\\3D\\3E\\3F\\40\\41\\42\\43\\44\\45\\46\\47\\48\\49\\4A\\4B\\4C\\4D\\4E\\4F\\50\\51\\52\\53\\54\\55\\56\\57\\58\\59\\5A\\5B\\5C\\5D\\5E\\5F\\60\\61\\62\\63\\64\\65\\66\\67\\68\\69\\6A\\6B\\6C\\6D\\6E\\6F\\70\\71\\72\\73\\74\\75\\76\\77\\78\\79\\7A\\7B\\7C\\7D\\7E\\7F\"
 declare void @nyx_erro_indice(i64, i64, i64) noreturn cold
 declare void @nyx_erro_indice_lista(i64, i64, i64) noreturn cold
 declare void @nyx_erro_pop_vazia(i64) noreturn cold
@@ -228,22 +227,179 @@ declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 /// São `internal`: o LLVM cola o corpo delas onde forem usadas e apaga as que
 /// não forem usadas.
 const HELPERS: &str = r#"
-; a + b com textos: os bytes de a seguidos dos de b (veja nyx_str_junta no
-; runtime, que aproveita o espaço de a quando dá).
+; Um texto tem duas formas (veja o começo de runtime/nyx_rt.c):
+; - curta, de 1 a 8 bytes: os bytes no lugar do endereço (o byte i nos bits
+;   8i a 8i+7, zeros depois do fim) e o tamanho com o bit de cima ligado;
+; - longa, o vazio e os de mais de 8 bytes: { endereço, tamanho }.
+; Todo texto de 1 a 8 bytes está sempre na forma curta.
+
+; Os bytes de s: na forma longa, o próprio endereço; na curta, buf (8 bytes
+; de quem chama), com os bytes copiados. Quem chama declara buf como alloca
+; no começo da própria função: colada (inline), ela sobe para o começo de
+; quem chamou, e a pilha não cresce dentro de um laço.
+define internal ptr @nyx_texto_abre(%nyx.str %s, ptr %buf) alwaysinline {
+entry:
+  %a = extractvalue %nyx.str %s, 0
+  %b = extractvalue %nyx.str %s, 1
+  store ptr %a, ptr %buf
+  %curto = icmp slt i64 %b, 0
+  %p = select i1 %curto, ptr %buf, ptr %a
+  ret ptr %p
+}
+
+define internal i64 @nyx_texto_tam(%nyx.str %s) alwaysinline {
+entry:
+  %b = extractvalue %nyx.str %s, 1
+  %n = and i64 %b, 9223372036854775807
+  ret i64 %n
+}
+
+; Os n bytes (de 1 a 8) a partir de q, como o primeiro campo da forma curta.
+; Lê só bytes que existem: de 4 a 8, os 4 primeiros e os 4 últimos (que se
+; sobrepõem, com os mesmos bytes nas mesmas posições); de 1 a 3, o primeiro,
+; o do meio e o último. Igual a prefixo() no runtime.
+define internal ptr @nyx_texto_curto(ptr %q, i64 %n) {
+entry:
+  %n4 = icmp uge i64 %n, 4
+  br i1 %n4, label %quatro, label %poucos
+quatro:
+  %a = load i32, ptr %q, align 1
+  %qf = getelementptr i8, ptr %q, i64 %n
+  %qb = getelementptr i8, ptr %qf, i64 -4
+  %b = load i32, ptr %qb, align 1
+  %a64 = zext i32 %a to i64
+  %b64 = zext i32 %b to i64
+  %sh = shl i64 %n, 3
+  %sh2 = sub i64 %sh, 32
+  %bs = shl i64 %b64, %sh2
+  %x4 = or i64 %a64, %bs
+  br label %fim
+poucos:
+  %c0 = load i8, ptr %q, align 1
+  %im = lshr i64 %n, 1
+  %qm = getelementptr i8, ptr %q, i64 %im
+  %cm = load i8, ptr %qm, align 1
+  %il = sub i64 %n, 1
+  %ql = getelementptr i8, ptr %q, i64 %il
+  %cl = load i8, ptr %ql, align 1
+  %z0 = zext i8 %c0 to i64
+  %zm = zext i8 %cm to i64
+  %zl = zext i8 %cl to i64
+  %shm = shl i64 %im, 3
+  %shl = shl i64 %il, 3
+  %ym = shl i64 %zm, %shm
+  %yl = shl i64 %zl, %shl
+  %x0 = or i64 %z0, %ym
+  %x1 = or i64 %x0, %yl
+  br label %fim
+fim:
+  %x = phi i64 [ %x4, %quatro ], [ %x1, %poucos ]
+  %p = inttoptr i64 %x to ptr
+  ret ptr %p
+}
+
+; O texto com os bytes q[0..n), na forma certa: o vazio, a forma curta (com
+; os bytes copiados) ou { q, n } (que continua apontando para q).
+define internal %nyx.str @nyx_texto_de(ptr %q, i64 %n) {
+entry:
+  %vazio = icmp eq i64 %n, 0
+  br i1 %vazio, label %e_vazio, label %ve
+e_vazio:
+  ret %nyx.str zeroinitializer
+ve:
+  %curto = icmp ule i64 %n, 8
+  br i1 %curto, label %e_curto, label %e_longo
+e_curto:
+  %x = call ptr @nyx_texto_curto(ptr %q, i64 %n)
+  %nf = or i64 %n, -9223372036854775808
+  %c0 = insertvalue %nyx.str undef, ptr %x, 0
+  %c1 = insertvalue %nyx.str %c0, i64 %nf, 1
+  ret %nyx.str %c1
+e_longo:
+  %l0 = insertvalue %nyx.str undef, ptr %q, 0
+  %l1 = insertvalue %nyx.str %l0, i64 %n, 1
+  ret %nyx.str %l1
+}
+
+; O byte i de s (0 <= i < tamanho, conferido por quem chama), como número.
+define internal i64 @nyx_texto_byte(%nyx.str %s, i64 %i) {
+entry:
+  %a = extractvalue %nyx.str %s, 0
+  %b = extractvalue %nyx.str %s, 1
+  %curto = icmp slt i64 %b, 0
+  br i1 %curto, label %e_curto, label %e_longo
+e_curto:
+  %x = ptrtoint ptr %a to i64
+  %sh = shl i64 %i, 3
+  %y = lshr i64 %x, %sh
+  %yc = and i64 %y, 255
+  br label %fim
+e_longo:
+  %q = getelementptr i8, ptr %a, i64 %i
+  %c = load i8, ptr %q, align 1
+  %zc = zext i8 %c to i64
+  br label %fim
+fim:
+  %r = phi i64 [ %yc, %e_curto ], [ %zc, %e_longo ]
+  ret i64 %r
+}
+
+; O byte c (0 a 255) como texto de tamanho 1 (forma curta).
+define internal %nyx.str @nyx_texto_um(i64 %c) alwaysinline {
+entry:
+  %p = inttoptr i64 %c to ptr
+  %r0 = insertvalue %nyx.str undef, ptr %p, 0
+  %r = insertvalue %nyx.str %r0, i64 -9223372036854775807, 1
+  ret %nyx.str %r
+}
+
+; a + b com textos. Se o resultado cabe na forma curta, os bytes são juntados
+; ali mesmo, sem memória; senão, os bytes de a seguidos dos de b (veja
+; nyx_str_junta no runtime, que aproveita o espaço de a quando dá).
 define internal %nyx.str @nyx_str_concat(%nyx.str %a, %nyx.str %b) {
 entry:
-  %pa = extractvalue %nyx.str %a, 0
-  %na = extractvalue %nyx.str %a, 1
-  %pb = extractvalue %nyx.str %b, 0
-  %nb = extractvalue %nyx.str %b, 1
+  %ba = alloca i64
+  %bb = alloca i64
+  %na = call i64 @nyx_texto_tam(%nyx.str %a)
+  %nb = call i64 @nyx_texto_tam(%nyx.str %b)
+  %a_vazio = icmp eq i64 %na, 0
+  br i1 %a_vazio, label %so_b, label %ve_b
+so_b:
+  ret %nyx.str %b
+ve_b:
+  %b_vazio = icmp eq i64 %nb, 0
+  br i1 %b_vazio, label %so_a, label %junta
+so_a:
+  ret %nyx.str %a
+junta:
   %n = add i64 %na, %nb
+  %curto = icmp ule i64 %n, 8
+  br i1 %curto, label %cola, label %longo
+cola:
+  ; os dois têm de 1 a 7 bytes, então estão na forma curta
+  %a0 = extractvalue %nyx.str %a, 0
+  %b0 = extractvalue %nyx.str %b, 0
+  %xa = ptrtoint ptr %a0 to i64
+  %xb = ptrtoint ptr %b0 to i64
+  %sh = shl i64 %na, 3
+  %xb2 = shl i64 %xb, %sh
+  %x = or i64 %xa, %xb2
+  %px = inttoptr i64 %x to ptr
+  %nf = or i64 %n, -9223372036854775808
+  %c0 = insertvalue %nyx.str undef, ptr %px, 0
+  %c1 = insertvalue %nyx.str %c0, i64 %nf, 1
+  ret %nyx.str %c1
+longo:
+  %pa = call ptr @nyx_texto_abre(%nyx.str %a, ptr %ba)
+  %pb = call ptr @nyx_texto_abre(%nyx.str %b, ptr %bb)
   %p = call ptr @nyx_str_junta(ptr %pa, i64 %na, ptr %pb, i64 %nb)
   %r0 = insertvalue %nyx.str undef, ptr %p, 0
   %r = insertvalue %nyx.str %r0, i64 %n, 1
   ret %nyx.str %r
 }
 
-; a == b com textos: tamanhos iguais e mesmos bytes.
+; a == b com textos: o segundo campo (tamanho e forma) igual e, na forma
+; curta, o primeiro igual; na longa, os mesmos bytes.
 define internal i1 @nyx_str_eq(%nyx.str %a, %nyx.str %b) {
 entry:
   %na = extractvalue %nyx.str %a, 1
@@ -253,21 +409,29 @@ entry:
 compara:
   %pa = extractvalue %nyx.str %a, 0
   %pb = extractvalue %nyx.str %b, 0
+  %curto = icmp slt i64 %na, 0
+  br i1 %curto, label %e_curto, label %e_longo
+e_curto:
+  %iguais_c = icmp eq ptr %pa, %pb
+  br label %fim
+e_longo:
   %c = call i32 @memcmp(ptr %pa, ptr %pb, i64 %na)
   %iguais = icmp eq i32 %c, 0
   br label %fim
 fim:
-  %r = phi i1 [ false, %entry ], [ %iguais, %compara ]
+  %r = phi i1 [ false, %entry ], [ %iguais_c, %e_curto ], [ %iguais, %e_longo ]
   ret i1 %r
 }
 
 ; Ordem alfabética por bytes: negativo se a < b, 0 se iguais, positivo se a > b.
 define internal i32 @nyx_str_cmp(%nyx.str %a, %nyx.str %b) {
 entry:
-  %pa = extractvalue %nyx.str %a, 0
-  %na = extractvalue %nyx.str %a, 1
-  %pb = extractvalue %nyx.str %b, 0
-  %nb = extractvalue %nyx.str %b, 1
+  %ba = alloca i64
+  %bb = alloca i64
+  %pa = call ptr @nyx_texto_abre(%nyx.str %a, ptr %ba)
+  %na = call i64 @nyx_texto_tam(%nyx.str %a)
+  %pb = call ptr @nyx_texto_abre(%nyx.str %b, ptr %bb)
+  %nb = call i64 @nyx_texto_tam(%nyx.str %b)
   %a_menor = icmp ult i64 %na, %nb
   %m = select i1 %a_menor, i64 %na, i64 %nb
   %c = call i32 @memcmp(ptr %pa, ptr %pb, i64 %m)
@@ -289,8 +453,7 @@ pelo_tamanho:
 ; linha do erro.
 define internal %nyx.str @nyx_str_index(%nyx.str %s, i64 %i, i64 %linha) {
 entry:
-  %p = extractvalue %nyx.str %s, 0
-  %n = extractvalue %nyx.str %s, 1
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
   ; comparação sem sinal: um teste só cobre i < 0 e i >= n
   %dentro = icmp ult i64 %i, %n
   br i1 %dentro, label %ok, label %erro
@@ -298,17 +461,15 @@ erro:
   call void @nyx_erro_indice(i64 %i, i64 %n, i64 %linha)
   unreachable
 ok:
-  %q = getelementptr i8, ptr %p, i64 %i
-  %r0 = insertvalue %nyx.str undef, ptr %q, 0
-  %r = insertvalue %nyx.str %r0, i64 1, 1
+  %c = call i64 @nyx_texto_byte(%nyx.str %s, i64 %i)
+  %r = call %nyx.str @nyx_texto_um(i64 %c)
   ret %nyx.str %r
 }
 
 ; s[-k] com k fixo no código (como s[-1]): conta do fim.
 define internal %nyx.str @nyx_str_index_fim(%nyx.str %s, i64 %k, i64 %linha) {
 entry:
-  %p = extractvalue %nyx.str %s, 0
-  %n = extractvalue %nyx.str %s, 1
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
   %j = add i64 %n, %k
   %dentro = icmp ult i64 %j, %n
   br i1 %dentro, label %ok, label %erro_fim
@@ -316,18 +477,19 @@ erro_fim:
   call void @nyx_erro_indice(i64 %k, i64 %n, i64 %linha)
   unreachable
 ok:
-  %q = getelementptr i8, ptr %p, i64 %j
-  %r0 = insertvalue %nyx.str undef, ptr %q, 0
-  %r = insertvalue %nyx.str %r0, i64 1, 1
+  %c = call i64 @nyx_texto_byte(%nyx.str %s, i64 %j)
+  %r = call %nyx.str @nyx_texto_um(i64 %c)
   ret %nyx.str %r
 }
 
 ; s[a:b] como no Python: lado que falta vira o começo ou o fim, negativo conta
-; do fim, e tudo é limitado ao texto. Não copia: aponta para dentro de s.
+; do fim, e tudo é limitado ao texto. Pedaço de mais de 8 bytes não copia:
+; aponta para dentro de s (que então está na forma longa).
 define internal %nyx.str @nyx_str_slice(%nyx.str %s, i64 %a, i1 %tem_a, i64 %b, i1 %tem_b) {
 entry:
-  %p = extractvalue %nyx.str %s, 0
-  %n = extractvalue %nyx.str %s, 1
+  %buf = alloca i64
+  %p = call ptr @nyx_texto_abre(%nyx.str %s, ptr %buf)
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
   %a0 = select i1 %tem_a, i64 %a, i64 0
   %b0 = select i1 %tem_b, i64 %b, i64 %n
   %a_neg = icmp slt i64 %a0, 0
@@ -344,9 +506,98 @@ entry:
   %b4 = call i64 @llvm.smax.i64(i64 %b3, i64 %a3)
   %q = getelementptr i8, ptr %p, i64 %a3
   %tam = sub i64 %b4, %a3
-  %r0 = insertvalue %nyx.str undef, ptr %q, 0
-  %r = insertvalue %nyx.str %r0, i64 %tam, 1
+  %r = call %nyx.str @nyx_texto_de(ptr %q, i64 %tam)
   ret %nyx.str %r
+}
+
+; Funções do runtime que recebem os bytes de um texto (endereço e tamanho),
+; chamadas com o texto inteiro: o texto é aberto aqui (veja nyx_texto_abre).
+define internal void @nyx_print_texto(%nyx.str %s) {
+entry:
+  %buf = alloca i64
+  %p = call ptr @nyx_texto_abre(%nyx.str %s, ptr %buf)
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
+  call void @nyx_print_str(ptr %p, i64 %n)
+  ret void
+}
+
+define internal void @nyx_print_repr_texto(%nyx.str %s) {
+entry:
+  %buf = alloca i64
+  %p = call ptr @nyx_texto_abre(%nyx.str %s, ptr %buf)
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
+  call void @nyx_print_repr_str(ptr %p, i64 %n)
+  ret void
+}
+
+; x in c, com textos
+define internal i1 @nyx_texto_contem(%nyx.str %c, %nyx.str %x) {
+entry:
+  %bc = alloca i64
+  %bx = alloca i64
+  %pc = call ptr @nyx_texto_abre(%nyx.str %c, ptr %bc)
+  %nc = call i64 @nyx_texto_tam(%nyx.str %c)
+  %px = call ptr @nyx_texto_abre(%nyx.str %x, ptr %bx)
+  %nx = call i64 @nyx_texto_tam(%nyx.str %x)
+  %r = call i1 @nyx_str_contains(ptr %pc, i64 %nc, ptr %px, i64 %nx)
+  ret i1 %r
+}
+
+define internal i64 @nyx_texto_int(%nyx.str %s, i64 %linha) {
+entry:
+  %buf = alloca i64
+  %p = call ptr @nyx_texto_abre(%nyx.str %s, ptr %buf)
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
+  %r = call i64 @nyx_str_to_i64(ptr %p, i64 %n, i64 %linha)
+  ret i64 %r
+}
+
+define internal double @nyx_texto_float(%nyx.str %s, i64 %linha) {
+entry:
+  %buf = alloca i64
+  %p = call ptr @nyx_texto_abre(%nyx.str %s, ptr %buf)
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
+  %r = call double @nyx_str_to_f64(ptr %p, i64 %n, i64 %linha)
+  ret double %r
+}
+
+define internal i64 @nyx_texto_ord(%nyx.str %s, i64 %linha) {
+entry:
+  %buf = alloca i64
+  %p = call ptr @nyx_texto_abre(%nyx.str %s, ptr %buf)
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
+  %r = call i64 @nyx_ord(ptr %p, i64 %n, i64 %linha)
+  ret i64 %r
+}
+
+define internal void @nyx_texto_read_file(%nyx.str %s, i64 %linha, ptr %out) {
+entry:
+  %buf = alloca i64
+  %p = call ptr @nyx_texto_abre(%nyx.str %s, ptr %buf)
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
+  call void @nyx_read_file(ptr %p, i64 %n, i64 %linha, ptr %out)
+  ret void
+}
+
+define internal void @nyx_texto_write_file(%nyx.str %s, %nyx.str %t, i64 %linha) {
+entry:
+  %bs = alloca i64
+  %bt = alloca i64
+  %ps = call ptr @nyx_texto_abre(%nyx.str %s, ptr %bs)
+  %ns = call i64 @nyx_texto_tam(%nyx.str %s)
+  %pt = call ptr @nyx_texto_abre(%nyx.str %t, ptr %bt)
+  %nt = call i64 @nyx_texto_tam(%nyx.str %t)
+  call void @nyx_write_file(ptr %ps, i64 %ns, ptr %pt, i64 %nt, i64 %linha)
+  ret void
+}
+
+define internal i64 @nyx_texto_run(%nyx.str %s, i64 %linha) {
+entry:
+  %buf = alloca i64
+  %p = call ptr @nyx_texto_abre(%nyx.str %s, ptr %buf)
+  %n = call i64 @nyx_texto_tam(%nyx.str %s)
+  %r = call i64 @nyx_run(ptr %p, i64 %n, i64 %linha)
+  ret i64 %r
 }
 
 ; Endereço do item i da lista (cada item com `tam` bytes). Vale de 0 a n-1;
@@ -1343,17 +1594,10 @@ impl<'a> Gen<'a> {
                 op: if *b { "true" } else { "false" }.into(),
                 ty,
             },
-            ExprKind::Str(s) => {
-                self.strings.push(s.clone());
-                Val {
-                    op: format!(
-                        "{{ ptr @.str.{}, i64 {} }}",
-                        self.strings.len() - 1,
-                        s.len()
-                    ),
-                    ty,
-                }
-            }
+            ExprKind::Str(s) => Val {
+                op: self.texto_fixo(s),
+                ty,
+            },
             ExprKind::Var(name) => {
                 let (slot, vty) = self.vars[name].clone();
                 let t = self.new_tmp();
@@ -1704,7 +1948,10 @@ impl<'a> Gen<'a> {
             (None, Some(c)) => {
                 let n = self.new_tmp();
                 match &c.ty {
-                    Type::Str => self.emit(&format!("{} = extractvalue %nyx.str {}, 1", n, c.op)),
+                    Type::Str => self.emit(&format!(
+                        "{} = call i64 @nyx_texto_tam(%nyx.str {})",
+                        n, c.op
+                    )),
                     // dicionário: o tamanho é o primeiro campo
                     Type::Dict(..) => self.emit(&format!("{} = load i64, ptr {}", n, c.op)),
                     _ => {
@@ -1729,14 +1976,12 @@ impl<'a> Gen<'a> {
                 let x = self.new_tmp();
                 match &c.ty {
                     Type::Str => {
-                        let (p, q, s0) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
-                        self.emit(&format!("{} = extractvalue %nyx.str {}, 0", p, c.op));
-                        self.emit(&format!("{} = getelementptr i8, ptr {}, i64 {}", q, p, i));
+                        let b = self.new_tmp();
                         self.emit(&format!(
-                            "{} = insertvalue %nyx.str undef, ptr {}, 0",
-                            s0, q
+                            "{} = call i64 @nyx_texto_byte(%nyx.str {}, i64 {})",
+                            b, c.op, i
                         ));
-                        self.emit(&format!("{} = insertvalue %nyx.str {}, i64 1, 1", x, s0));
+                        self.emit(&format!("{} = call %nyx.str @nyx_texto_um(i64 {})", x, b));
                     }
                     Type::Dict(..) => {
                         let kp = self.new_tmp();
@@ -2300,14 +2545,28 @@ impl<'a> Gen<'a> {
         ));
         if !(ok1 == "true" && ok2 == "true") {
             let (bom, ruim) = (self.new_label("if_ok"), self.new_label("if_estouro"));
-            // !unpredictable: o LLVM não parte este desvio em dois (um deles
-            // pelo lado escolhido do if, que o processador erraria metade
-            // das vezes); fica um desvio só, pelo estouro, que quase nunca
-            // acontece.
+            let frio = self.new_label("if_confere");
+            // O desvio de toda volta pergunta só "as duas contas cabem?", que
+            // quase sempre dá sim e não depende do lado escolhido do if (que
+            // o processador erraria metade das vezes, num caso como o de
+            // Collatz). Se alguma não cabe, um caminho raro confere se era
+            // a escolhida. Em Collatz, isso é uma comparação por volta em vez
+            // de quatro instruções juntando "x é ímpar" com "3 * x + 1 cabe".
+            let ambos = match (ok1.as_str(), ok2.as_str()) {
+                ("true", _) => ok2.clone(),
+                (_, "true") => ok1.clone(),
+                _ => {
+                    let t = self.new_tmp();
+                    self.emit(&format!("{} = and i1 {}, {}", t, ok1, ok2));
+                    t
+                }
+            };
             self.terminate(&format!(
-                "br i1 {}, label %{}, label %{}, !unpredictable !9100",
-                ok, bom, ruim
+                "br i1 {}, label %{}, label %{}, !prof !9103",
+                ambos, bom, frio
             ));
+            self.start_block(&frio);
+            self.terminate(&format!("br i1 {}, label %{}, label %{}", ok, bom, ruim));
             self.start_block(&ruim);
             let linha = self.new_tmp();
             self.emit(&format!(
@@ -2386,13 +2645,10 @@ impl<'a> Gen<'a> {
             Pattern::Int(n) => self.emit(&format!("{} = icmp eq i64 {}, {}", t, v.op, n)),
             Pattern::Bool(b) => self.emit(&format!("{} = icmp eq i1 {}, {}", t, v.op, b)),
             Pattern::Str(s) => {
-                self.strings.push(s.clone());
+                let k = self.texto_fixo(s);
                 self.emit(&format!(
-                    "{} = call i1 @nyx_str_eq(%nyx.str {}, %nyx.str {{ ptr @.str.{}, i64 {} }})",
-                    t,
-                    v.op,
-                    self.strings.len() - 1,
-                    s.len()
+                    "{} = call i1 @nyx_str_eq(%nyx.str {}, %nyx.str {})",
+                    t, v.op, k
                 ));
             }
             Pattern::Variant { variant, .. } => {
@@ -2712,8 +2968,11 @@ impl<'a> Gen<'a> {
     fn dict_call(&mut self, f: &str, d: &str, key: &Val, line: Option<usize>) -> String {
         let line = line.map(|l| format!(", i64 {}", l)).unwrap_or_default();
         let key = if key.ty == Type::Str {
-            let (p, n) = self.str_parts(key);
-            format!("_str(ptr {}, ptr {}, i64 {}{})", d, p, n, line)
+            // os dois campos crus do texto: o runtime guarda a chave
+            let (a, b) = (self.new_tmp(), self.new_tmp());
+            self.emit(&format!("{} = extractvalue %nyx.str {}, 0", a, key.op));
+            self.emit(&format!("{} = extractvalue %nyx.str {}, 1", b, key.op));
+            format!("_str(ptr {}, ptr {}, i64 {}{})", d, a, b, line)
         } else {
             format!("_int(ptr {}, i64 {}{})", d, key.op, line)
         };
@@ -2978,11 +3237,9 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("{} = icmp ne ptr {}, null", t, slot));
             }
             Type::Str => {
-                let (p, n) = self.str_parts(c);
-                let (q, m) = self.str_parts(x);
                 self.emit(&format!(
-                    "{} = call i1 @nyx_str_contains(ptr {}, i64 {}, ptr {}, i64 {})",
-                    t, p, n, q, m
+                    "{} = call i1 @nyx_texto_contem(%nyx.str {}, %nyx.str {})",
+                    t, c.op, x.op
                 ));
             }
             _ => {
@@ -3046,13 +3303,12 @@ impl<'a> Gen<'a> {
     fn print_value(&mut self, v: &Val, repr: bool) {
         match &v.ty {
             Type::Str => {
-                let (p, n) = self.str_parts(v);
                 let f = if repr {
-                    "nyx_print_repr_str"
+                    "nyx_print_repr_texto"
                 } else {
-                    "nyx_print_str"
+                    "nyx_print_texto"
                 };
-                self.emit(&format!("call void @{}(ptr {}, i64 {})", f, p, n));
+                self.emit(&format!("call void @{}(%nyx.str {})", f, v.op));
             }
             Type::List(_) | Type::Named(_) | Type::Dict(..) => {
                 let f = self.printer(&v.ty);
@@ -3508,30 +3764,27 @@ impl<'a> Gen<'a> {
                 ));
                 self.emit(&format!("{} = load i64, ptr {}{}", t, pn, TB_TAM_LE));
             }
-            ("len", _) => self.emit(&format!("{} = extractvalue %nyx.str {}, 1", t, v.op)),
+            ("len", _) => self.emit(&format!(
+                "{} = call i64 @nyx_texto_tam(%nyx.str {})",
+                t, v.op
+            )),
             ("int", _) | ("float", _) | ("ord", _) => {
                 // texto -> número, no runtime (que mostra a linha se falhar)
                 let f = match name {
-                    "int" => "i64 @nyx_str_to_i64",
-                    "float" => "double @nyx_str_to_f64",
-                    _ => "i64 @nyx_ord",
+                    "int" => "i64 @nyx_texto_int",
+                    "float" => "double @nyx_texto_float",
+                    _ => "i64 @nyx_texto_ord",
                 };
-                let (p, n) = self.str_parts(&v);
                 self.emit(&format!(
-                    "{} = call {}(ptr {}, i64 {}, i64 {})",
-                    t, f, p, n, line
+                    "{} = call {}(%nyx.str {}, i64 {})",
+                    t, f, v.op, line
                 ));
             }
             ("chr", _) => {
-                // ASCII (0 a 127): aponta para a tabela fixa @nyx.ascii, sem
+                // ASCII (0 a 127): o texto de 1 byte na forma curta, sem
                 // chamar o runtime. O resto vai para o runtime, que monta o
                 // UTF-8 ou para o programa se o número não for caractere.
-                let (asc, p, s1, s2) = (
-                    self.new_tmp(),
-                    self.new_tmp(),
-                    self.new_tmp(),
-                    self.new_tmp(),
-                );
+                let (asc, s1, s2) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
                 let (l_asc, l_rt, l_fim) = (
                     self.new_label("chr_ascii"),
                     self.new_label("chr_runtime"),
@@ -3541,12 +3794,8 @@ impl<'a> Gen<'a> {
                 self.terminate(&format!("br i1 {}, label %{}, label %{}", asc, l_asc, l_rt));
                 self.start_block(&l_asc);
                 self.emit(&format!(
-                    "{} = getelementptr inbounds [128 x i8], ptr @nyx.ascii, i64 0, i64 {}",
-                    p, v.op
-                ));
-                self.emit(&format!(
-                    "{} = insertvalue %nyx.str {{ ptr undef, i64 1 }}, ptr {}, 0",
-                    s1, p
+                    "{} = call %nyx.str @nyx_texto_um(i64 {})",
+                    s1, v.op
                 ));
                 self.terminate(&format!("br label %{}", l_fim));
                 self.start_block(&l_rt);
@@ -3576,13 +3825,29 @@ impl<'a> Gen<'a> {
         Val { op: t, ty }
     }
 
-    /// Endereço e tamanho de um texto, em dois valores separados.
-    fn str_parts(&mut self, v: &Val) -> (String, String) {
-        let p = self.new_tmp();
-        let n = self.new_tmp();
-        self.emit(&format!("{} = extractvalue %nyx.str {}, 0", p, v.op));
-        self.emit(&format!("{} = extractvalue %nyx.str {}, 1", n, v.op));
-        (p, n)
+    /// Um texto escrito no programa, como constante do IR, na forma certa
+    /// (veja HELPERS): de 1 a 8 bytes, a forma curta, com os bytes no lugar
+    /// do endereço; senão, um global com os bytes.
+    fn texto_fixo(&mut self, s: &str) -> String {
+        let b = s.as_bytes();
+        match b.len() {
+            0 => "zeroinitializer".to_string(),
+            1..=8 => {
+                let mut x: u64 = 0;
+                for (i, c) in b.iter().enumerate() {
+                    x |= (*c as u64) << (8 * i);
+                }
+                format!(
+                    "{{ ptr inttoptr (i64 {} to ptr), i64 {} }}",
+                    x as i64,
+                    (b.len() as u64 | (1 << 63)) as i64
+                )
+            }
+            n => {
+                self.strings.push(s.to_string());
+                format!("{{ ptr @.str.{}, i64 {} }}", self.strings.len() - 1, n)
+            }
+        }
     }
 
     fn call(&mut self, id: usize, line: usize, name: &str, args: &[Expr], ty: Type) -> Val {
@@ -3606,43 +3871,36 @@ impl<'a> Gen<'a> {
                 self.builtin(name, v, ty, line)
             }
             "byte" => {
-                // o byte i do texto, como número de 0 a 255: o mesmo endereço
-                // que s[i] (com a checagem de limites) e um load de 1 byte
+                // o byte i do texto, como número de 0 a 255: s[i] (com a
+                // conferência de limites), que é um texto de 1 byte
                 let s = self.expr(&args[0]);
                 let i = self.indice(&args[1]);
-                let (c, p, b, t) = (
-                    self.new_tmp(),
-                    self.new_tmp(),
-                    self.new_tmp(),
-                    self.new_tmp(),
-                );
+                let (c, p, t) = (self.new_tmp(), self.new_tmp(), self.new_tmp());
                 self.emit(&format!(
                     "{} = call %nyx.str @nyx_str_index{}(%nyx.str {}, i64 {}, i64 {})",
                     c, i.fim, s.op, i.op, line
                 ));
+                // o texto de tamanho 1 está na forma curta: o byte é o
+                // próprio primeiro campo
                 self.emit(&format!("{} = extractvalue %nyx.str {}, 0", p, c));
-                self.emit(&format!("{} = load i8, ptr {}", b, p));
-                self.emit(&format!("{} = zext i8 {} to i64", t, b));
+                self.emit(&format!("{} = ptrtoint ptr {} to i64", t, p));
                 Val { op: t, ty }
             }
             "read_file" | "write_file" | "args" | "exit" | "run" => {
                 let vals: Vec<Val> = args.iter().map(|a| self.expr(a)).collect();
-                // textos vão como dois valores: endereço e tamanho
+                // textos vão inteiros para nyx_texto_<nome> (veja HELPERS),
+                // que os abre e chama o runtime
                 let mut parts = Vec::new();
                 for v in &vals {
-                    if v.ty == Type::Str {
-                        let (p, n) = self.str_parts(v);
-                        parts.push(format!("ptr {}", p));
-                        parts.push(format!("i64 {}", n));
-                    } else {
-                        parts.push(format!("i64 {}", v.op));
-                    }
+                    parts.push(format!("{} {}", llty(&v.ty), v.op));
                 }
-                if matches!(name, "read_file" | "write_file" | "run") {
+                let textos = matches!(name, "read_file" | "write_file" | "run");
+                if textos {
                     parts.push(format!("i64 {}", line));
                 }
                 let t = self.new_tmp();
-                let call = format!("@nyx_{}({}", name, parts.join(", "));
+                let pre = if textos { "nyx_texto_" } else { "nyx_" };
+                let call = format!("@{}{}({}", pre, name, parts.join(", "));
                 match name {
                     "read_file" => {
                         self.emit(&format!("call void {}, ptr %nyx.tmp)", call));

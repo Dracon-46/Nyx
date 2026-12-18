@@ -2,11 +2,22 @@
  * Runtime mínimo da Nyx v0: funções usadas pelo código gerado.
  * Nas próximas versões será reescrito na própria Nyx.
  *
- * Um texto (str) é um par { endereço, tamanho em bytes }, igual ao NyxStr
- * abaixo e ao tipo %nyx.str do LLVM IR. Os bytes são UTF-8 e não terminam em
- * \0. As funções daqui recebem o endereço e o tamanho separados e devolvem
- * texto escrevendo em *out, para não depender de como cada sistema passa
- * structs entre funções (no Windows, um par de 16 bytes vai por referência).
+ * Um texto (str) é um par de 8 + 8 bytes, igual ao NyxStr abaixo e ao tipo
+ * %nyx.str do LLVM IR, em uma de duas formas:
+ * - curta, para textos de 1 a 8 bytes: os próprios bytes no lugar do
+ *   endereço (o byte i nos bits 8i a 8i+7, e zeros depois do fim), e o
+ *   tamanho com o bit de cima ligado (TEXTO_CURTO). Não usa memória nenhuma.
+ * - longa, para o texto vazio e os de mais de 8 bytes: { endereço, tamanho }.
+ *   O vazio é {qualquer endereço, 0}: memória zerada é um texto vazio.
+ * Todo texto de 1 a 8 bytes está SEMPRE na forma curta (quem cria texto aqui
+ * usa `canonico`); por isso dois textos são iguais exatamente quando têm o
+ * mesmo segundo campo e, na forma curta, o mesmo primeiro campo.
+ * Os bytes são UTF-8 e não terminam em \0. Quase todas as funções daqui
+ * recebem os bytes já abertos (endereço e tamanho; o código gerado copia um
+ * texto curto para a pilha antes) e devolvem texto escrevendo em *out, para
+ * não depender de como cada sistema passa structs entre funções (no Windows,
+ * um par de 16 bytes vai por referência). As de dicionário recebem os dois
+ * campos crus, porque guardam a chave.
  *
  * Uma lista (list[T]) é um endereço para um NyxList, igual ao %nyx.list do
  * IR: os itens ficam lado a lado em `dados`, cada um com o tamanho do tipo T.
@@ -51,6 +62,10 @@ typedef struct {
     const char *p;
     int64_t n;
 } NyxStr;
+
+/* Bit de cima do tamanho: texto na forma curta (veja o começo do arquivo). */
+#define TEXTO_CURTO ((int64_t)((uint64_t)1 << 63))
+#define TEXTO_TAMANHO(n) ((n) & INT64_MAX)
 
 typedef struct {
     char *dados;
@@ -357,8 +372,8 @@ typedef struct {
     int64_t longe; /* uma busca passou de LIMITE_SONDAS lugares */
     /* A última busca: lugar e hash dela. `if k in d: d[k] += 1` procura a
      * mesma chave duas ou três vezes seguidas; as outras vezes começam aqui.
-     * ult_ok: 0 nada guardado; 1 chave int ult_k (achada ou não); 2 chave
-     * de texto achada (a comparação usa a chave guardada no dicionário). */
+     * ult_ok: 0 nada guardado; 1 chave int ult_k (achada ou não). Chaves de
+     * texto não usam: o caminho curto delas (lugar_texto) já é rápido. */
     int64_t ult_ok;
     int64_t ult_k;
     uint64_t ult_j, ult_h;
@@ -375,7 +390,8 @@ typedef struct {
     uint64_t pre;
 } ChaveTexto;
 
-/* Com 32 bits de marca, a tabela vai até 2^32 lugares; cheia até 2/3. */
+/* Com 32 bits de marca, a tabela vai até 2^32 lugares; cheia até a metade
+ * (2^31 chaves, mais que D_MAX_CHAVES). */
 #define D_MAX_CHAVES 2000000000
 
 /* Chave secreta dos hashes, sorteada uma vez por execução, quando o primeiro
@@ -442,7 +458,7 @@ static uint64_t hash_texto(const char *p, int64_t n) {
  * usa a chave secreta (multiplicações de 128 bits). Sem a chave secreta, não
  * dá para escolher chaves que colidem nele. Mas ele não tem a garantia do
  * SipHash; então, se alguma busca passar por mais de LIMITE_SONDAS lugares
- * (o que, com um hash bom e a tabela no máximo 2/3 cheia, praticamente não
+ * (o que, com um hash bom e a tabela no máximo meio cheia, praticamente não
  * acontece por acaso), o dicionário passa a usar o SipHash para sempre e
  * monta a tabela de novo. Assim o pior caso de uma busca continua limitado,
  * e o caso comum custa duas multiplicações em vez de quatro rodadas do
@@ -461,13 +477,15 @@ static uint64_t dobra(uint64_t a, uint64_t b) {
 #define P2 0x8ebc6af09c88c6e3ull
 #define P3 0x589965cc75374cc3ull
 
-/* Chave int: uma multiplicação por um número ímpar secreto (o hash
- * "multiplica e desloca"). A tabela usa só os bits de cima do resultado, e
- * cada um deles depende de todos os bits da chave. Sem conhecer chave0 e
+/* Chave int: k * a + b, com a (ímpar) e b secretos, e a tabela usando só os
+ * bits de cima do resultado: o hash "multiplica, soma e desloca", em que
+ * cada bit de cima depende de todos os bits da chave. Sem conhecer chave0 e
  * chave1, a chance de duas chaves caírem no mesmo lugar é a de um sorteio;
- * e, se mesmo assim uma busca for longe demais, vale o SipHash (acima). */
+ * e, se mesmo assim uma busca for longe demais, vale o SipHash (acima).
+ * Chaves em progressão (k, k + p, k + 2p...) caem em lugares com a mesma
+ * distância entre si, e o processador adianta a leitura deles. */
 static uint64_t rapido_int(int64_t k) {
-    return ((uint64_t)k ^ chave0) * (chave1 | 1);
+    return (uint64_t)k * (chave1 | 1) + chave0;
 }
 
 /* Os primeiros min(n, 8) bytes de p, com zeros no resto. Lê só bytes que
@@ -493,13 +511,39 @@ static uint64_t prefixo(const char *p, int64_t n) {
     return m;
 }
 
-/* Hash rápido de um texto cujo prefixo (veja prefixo) é pre. Até 8 bytes,
- * n e pre já são o texto inteiro: duas multiplicações. */
-static uint64_t rapido_texto(const char *p, int64_t n, uint64_t pre) {
-    if (n <= 8) {
-        uint64_t h = dobra(pre ^ chave1 ^ P2, chave0 ^ ((uint64_t)n * P0) ^ P3);
-        return dobra(h ^ P0, h ^ chave0 ^ P1);
+/* O texto de bytes p[0..n), na forma certa (veja o começo do arquivo): de 1 a
+ * 8 bytes, a forma curta, sem memória; senão { p, n } (p continua sendo de
+ * quem chamou). */
+static NyxStr canonico(const char *p, int64_t n) {
+    NyxStr s;
+    if (n >= 1 && n <= 8) {
+        s.p = (const char *)(uintptr_t)prefixo(p, n);
+        s.n = n | TEXTO_CURTO;
+    } else {
+        s.p = p;
+        s.n = n;
     }
+    return s;
+}
+
+/* Os bytes de s: o próprio endereço na forma longa; na forma curta, buf
+ * (8 bytes de quem chama), com os bytes copiados. Tamanho em *n. */
+static const char *abre_texto(NyxStr s, char *buf, int64_t *n) {
+    *n = TEXTO_TAMANHO(s.n);
+    if (s.n >= 0) return s.p;
+    uint64_t b = (uint64_t)(uintptr_t)s.p;
+    memcpy(buf, &b, 8);
+    return buf;
+}
+
+/* Hash rápido de um texto cujo prefixo (veja prefixo) é pre. Até 8 bytes,
+ * n e pre já são o texto inteiro: uma multiplicação de 128 bits, dobrada. */
+static uint64_t rapido_curto(uint64_t pre, int64_t n) {
+    return dobra(pre ^ chave1 ^ P2, chave0 ^ ((uint64_t)n * P0) ^ P3);
+}
+
+static uint64_t rapido_texto(const char *p, int64_t n, uint64_t pre) {
+    if (n <= 8) return rapido_curto(pre, n);
     const unsigned char *s = (const unsigned char *)p;
     uint64_t h = chave0 ^ ((uint64_t)n * P0);
     int64_t i = 0;
@@ -608,7 +652,8 @@ static uint64_t procura_int(NyxDict *d, uint64_t h, int64_t k) {
 /* A chave c é o texto (p, n), de prefixo pre? Os 8 primeiros bytes já foram
  * comparados por pre; só os depois deles são lidos. */
 static int mesma_chave(const ChaveTexto *c, const char *p, int64_t n, uint64_t pre) {
-    return c->s.n == n && c->pre == pre && (n <= 8 || iguais(c->s.p + 8, p + 8, n - 8));
+    return TEXTO_TAMANHO(c->s.n) == n && c->pre == pre &&
+           (n <= 8 || iguais(c->s.p + 8, p + 8, n - 8));
 }
 
 static uint64_t procura_texto(NyxDict *d, uint64_t h, const char *p, int64_t n, uint64_t pre) {
@@ -625,7 +670,7 @@ static uint64_t procura_texto(NyxDict *d, uint64_t h, const char *p, int64_t n, 
     }
 }
 
-/* Tabela mais de 2/3 cheia: dobra. Cada lugar ocupado vai para a posição que
+/* Tabela mais de meio cheia: dobra. Cada lugar ocupado vai para a posição que
  * a marca dele indica na tabela nova (a marca são os bits de cima do hash). */
 static void cresce_tabela(NyxDict *d) {
     d->ult_ok = 0;
@@ -664,9 +709,11 @@ static char *nova_entrada(NyxDict *d, uint64_t j, uint64_t h) {
     return e;
 }
 
-/* Depois de pôr uma chave: se a tabela passou de 2/3, cresce. */
+/* Depois de pôr uma chave: se a tabela passou da metade, cresce. Mais
+ * vazia, a busca acha a chave (ou o lugar vazio) em menos sondas; a tabela
+ * gasta de 16 a 32 bytes por chave. */
 static void confere_carga(NyxDict *d) {
-    if (d->tamanho * 3 > ((int64_t)1 << d->bits) * 2) cresce_tabela(d);
+    if (d->tamanho * 2 > ((int64_t)1 << d->bits)) cresce_tabela(d);
 }
 
 /* Uma busca foi longe demais com o hash rápido: passa para o SipHash e
@@ -683,8 +730,11 @@ static void fortalece(NyxDict *d) {
         uint64_t h;
         if (d->chave_texto) {
             NyxStr c;
+            char buf[8];
+            int64_t cn;
             memcpy(&c, e, sizeof c);
-            h = hash_texto(c.p, c.n);
+            const char *cp = abre_texto(c, buf, &cn);
+            h = hash_texto(cp, cn);
         } else {
             int64_t k;
             memcpy(&k, e, 8);
@@ -725,41 +775,72 @@ static void *lugar_int(NyxDict *d, int64_t k, int cria) {
     return e + 8;
 }
 
-static void *lugar_texto(NyxDict *d, const char *p, int64_t n, int cria) {
-    /* a última chave achada: compara com a cópia que o dicionário guarda */
-    uint64_t pre = prefixo(p, n);
-    if (d->ult_ok == 2) {
-        uint64_t l = d->lugares[d->ult_j];
-        char *e = entrada(d, (int64_t)(uint32_t)l - 1);
-        if (mesma_chave((const ChaveTexto *)e, p, n, pre)) return e + sizeof(ChaveTexto);
-    }
+/* Busca de chave de texto, o caso geral: chave longa, SipHash, chave nova
+ * (que entra se `cria`), busca que foi longe demais. Fica numa função
+ * separada para o caminho curto (lugar_texto) não pagar por ela. */
+__attribute__((noinline)) static void *lugar_texto_geral(NyxDict *d, NyxStr k, const char *p,
+                                                         int64_t n, uint64_t pre, int cria) {
     uint64_t h = d->forte ? hash_texto(p, n) : rapido_texto(p, n, pre);
     uint64_t j = procura_texto(d, h, p, n, pre);
     if (d->longe && !d->forte) {
         fortalece(d);
-        return lugar_texto(d, p, n, cria);
+        return lugar_texto_geral(d, k, p, n, pre, cria);
     }
     uint64_t l = d->lugares[j];
-    if (l != 0) {
-        d->ult_ok = 2;
-        d->ult_j = j;
-    }
     if (l != 0) return entrada(d, (int64_t)(uint32_t)l - 1) + sizeof(ChaveTexto);
     if (!cria) return NULL;
     char *e = nova_entrada(d, j, h);
-    ChaveTexto c = {{p, n}, pre};
+    ChaveTexto c = {k, pre};
     memcpy(e, &c, sizeof c);
     confere_carga(d);
     return e + sizeof(ChaveTexto);
 }
 
+/* Busca de chave de texto. O caminho curto: chave de até 8 bytes que já está
+ * no dicionário, com o hash rápido. Aí n e o prefixo são a chave inteira
+ * (veja ChaveTexto): cada lugar com a mesma marca é conferido só na entrada,
+ * sem ler o texto. Lugar vazio (chave nova) ou busca longa: caso geral, que
+ * faz tudo de novo, com as mesmas regras (inclusive o limite de sondas do
+ * hash adaptativo). */
+static void *lugar_texto(NyxDict *d, const char *a, int64_t b, int cria) {
+    /* a chave chega com os dois campos crus; de 1 a 8 bytes, o prefixo é o
+     * próprio primeiro campo */
+    NyxStr k = {a, b};
+    char buf[8];
+    int64_t n;
+    const char *p = abre_texto(k, buf, &n);
+    if (b >= 0 && n >= 1 && n <= 8) k = canonico(p, n); /* forma longa errada */
+    uint64_t pre = b < 0 ? (uint64_t)(uintptr_t)a : prefixo(p, n);
+    if (n <= 8 && !d->forte) {
+        uint64_t h = rapido_curto(pre, n);
+        uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
+        uint32_t marca = (uint32_t)(h >> 32);
+        uint64_t j = inicio(d, h);
+        /* no máximo 64 lugares, e nunca mais que o limite do hash
+         * adaptativo: quem passa dele é o caso geral, que conta as sondas */
+        int limite = LIMITE_SONDAS < 64 ? LIMITE_SONDAS : 64;
+        for (int s = 0; s < limite; s++, j = (j + 1) & mascara) {
+            uint64_t l = d->lugares[j];
+            if (l == 0) {
+                if (!cria) return NULL;
+                break;
+            }
+            if ((uint32_t)(l >> 32) != marca) continue;
+            ChaveTexto *c = (ChaveTexto *)entrada(d, (int64_t)(uint32_t)l - 1);
+            if (c->s.n == k.n && c->pre == pre) return (char *)c + sizeof(ChaveTexto);
+        }
+    }
+    return lugar_texto_geral(d, k, p, n, pre, cria);
+}
+
 /* d[k] = v: endereço onde guardar o valor (cria a chave se precisar). */
 void *nyx_dict_put_int(NyxDict *d, int64_t k) { return lugar_int(d, k, 1); }
-void *nyx_dict_put_str(NyxDict *d, const char *p, int64_t n) { return lugar_texto(d, p, n, 1); }
+/* As de chave de texto recebem os dois campos crus do texto (a, b). */
+void *nyx_dict_put_str(NyxDict *d, const char *a, int64_t b) { return lugar_texto(d, a, b, 1); }
 
 /* k in d e d.get(k, padrão): endereço do valor, ou NULL. */
 void *nyx_dict_find_int(NyxDict *d, int64_t k) { return lugar_int(d, k, 0); }
-void *nyx_dict_find_str(NyxDict *d, const char *p, int64_t n) { return lugar_texto(d, p, n, 0); }
+void *nyx_dict_find_str(NyxDict *d, const char *a, int64_t b) { return lugar_texto(d, a, b, 0); }
 
 /* d[k]: endereço do valor; chave que não existe para o programa. */
 void *nyx_dict_get_int(NyxDict *d, int64_t k, int64_t linha) {
@@ -768,9 +849,15 @@ void *nyx_dict_get_int(NyxDict *d, int64_t k, int64_t linha) {
     return v;
 }
 
-void *nyx_dict_get_str(NyxDict *d, const char *p, int64_t n, int64_t linha) {
-    void *v = lugar_texto(d, p, n, 0);
-    if (!v) nyx_falha(linha, "a chave \"%s\" não existe no dicionário", mostra(p, n));
+void *nyx_dict_get_str(NyxDict *d, const char *a, int64_t b, int64_t linha) {
+    void *v = lugar_texto(d, a, b, 0);
+    if (!v) {
+        NyxStr k = {a, b};
+        char buf[8];
+        int64_t n;
+        const char *p = abre_texto(k, buf, &n);
+        nyx_falha(linha, "a chave \"%s\" não existe no dicionário", mostra(p, n));
+    }
     return v;
 }
 
@@ -932,7 +1019,7 @@ static int roda(const char *cmd) {
 }
 
 /* args(): os argumentos da linha de comando, sem o nome do programa. Os
- * textos apontam direto para a memória do sistema (não copia). */
+ * textos longos apontam direto para a memória do sistema (não copia). */
 NyxList *nyx_args(void) {
 #ifdef _WIN32
     argumentos_utf8();
@@ -940,7 +1027,7 @@ NyxList *nyx_args(void) {
     int64_t n = nyx_argc > 1 ? nyx_argc - 1 : 0;
     NyxList *l = nyx_list_new(sizeof(NyxStr), n);
     for (int64_t i = 0; i < n; i++) {
-        NyxStr s = {nyx_argv[i + 1], (int64_t)strlen(nyx_argv[i + 1])};
+        NyxStr s = canonico(nyx_argv[i + 1], (int64_t)strlen(nyx_argv[i + 1]));
         memcpy(l->dados + i * (int64_t)sizeof(NyxStr), &s, sizeof s);
     }
     return l;
@@ -976,8 +1063,7 @@ void nyx_read_file(const char *p, int64_t n, int64_t linha, NyxStr *out) {
     if (ferror(f)) nyx_falha(linha, "erro lendo o arquivo '%s'", mostra(p, n));
     fclose(f);
     free(caminho);
-    out->p = buf;
-    out->n = (int64_t)tam;
+    *out = canonico(buf, (int64_t)tam);
 }
 
 /* write_file(caminho, texto): cria ou substitui o arquivo. */
@@ -1088,8 +1174,10 @@ void nyx_print_repr_str(const char *p, int64_t n) {
 
 /* ---------- conversões para texto: str(x) ---------- */
 
-/* Copia n bytes para memória nova e devolve o texto. */
+/* O texto com os n bytes de buf: na forma curta, ou copiado para memória
+ * nova (buf pode ser da pilha de quem chama). */
 static NyxStr copia(const char *buf, size_t n) {
+    if (n <= 8) return canonico(buf, (int64_t)n);
     char *p = aloca_fixa(n);
     memcpy(p, buf, n);
     NyxStr s = {p, (int64_t)n};
@@ -1109,8 +1197,7 @@ void nyx_str_from_f64(double v, NyxStr *out) {
 }
 
 void nyx_str_from_bool(_Bool v, NyxStr *out) {
-    out->p = v ? "true" : "false";
-    out->n = v ? 4 : 5;
+    *out = v ? canonico("true", 4) : canonico("false", 5);
 }
 
 /* ---------- conversões de texto: int(s), float(s) ---------- */
@@ -1189,15 +1276,12 @@ int64_t nyx_ord(const char *p, int64_t n, int64_t linha) {
 void nyx_chr(int64_t cp, int64_t linha, NyxStr *out) {
     if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
         nyx_falha(linha, "chr() recebeu %lld, que não é um caractere Unicode", (long long)cp);
-    /* ASCII: aponta para uma tabela fixa, sem memória nova */
-    static char ascii[128];
+    char buf[4];
     if (cp < 0x80) {
-        ascii[cp] = (char)cp;
-        out->p = &ascii[cp];
-        out->n = 1;
+        buf[0] = (char)cp;
+        *out = canonico(buf, 1);
         return;
     }
-    char buf[4];
     size_t n;
     if (cp < 0x800) {
         buf[0] = (char)(0xC0 | (cp >> 6));
