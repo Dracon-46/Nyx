@@ -180,7 +180,15 @@ fn link(ir: &str, out: &Path, nativo: bool) {
         exit(1);
     }
     let mut cmd = Command::new("clang");
-    cmd.args(["-O2", "-Wno-override-module"]);
+    // Na segunda passada, sem o vetorizador SLP (o que junta contas soltas,
+    // fora de laços, em instruções de vetor). Depois de colar as funções umas
+    // nas outras, ele achava que valia juntar contas como
+    // `1.0 / float((i + j) * (i + j + 1) / 2 + i + 1)` de quatro voltas: mas
+    // multiplicar int de 64 bits e converter para float, em vetor, custa
+    // muitas instruções sem AVX-512, e o laço ficava 15% mais lento
+    // (bench/espectral). O vetorizador de laços continua ligado, e o SLP
+    // também, na primeira passada.
+    cmd.args(["-O2", "-Wno-override-module", "-fno-slp-vectorize"]);
     cmd.args(cpu);
     // Proteções do executável (valem para o runtime em C; o código gerado
     // pela Nyx já confere índices, contas e memória por conta própria):

@@ -8,8 +8,9 @@
 //! quando ficou provado que nenhuma conferência dela daria erro.
 //!
 //! O que é conferido antes do laço (veja `Gen::for_rapido` em codegen.rs):
-//! - o contador fica em [0, 2^31): então contas com ele e números fixos,
-//!   como `i * 7` ou `(i * 7) % 13`, têm resultado conhecido e não estouram;
+//! - o contador fica em [0, M], com M escolhido para cada laço (veja
+//!   `LIMITES`): então contas com ele e números fixos, como `i * 7` ou
+//!   `(i * 7) % 13`, têm resultado conhecido e não estouram;
 //! - cada `lista[v + base]` fica dentro da lista em todas as voltas: basta
 //!   conferir a primeira e a última volta, porque o índice só cresce;
 //! - cada acumulador (`total += conta`) não estoura: a conta tem resultado
@@ -27,9 +28,18 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::checker::Checked;
 
-/// Maior valor do contador na cópia rápida: o laço só usa a cópia rápida se
-/// 0 <= início e fim <= 2^31.
+/// Maior valor do contador na cópia rápida, no mínimo: o laço só usa a
+/// cópia rápida se 0 <= início e fim <= M + 1, em que M é CONTADOR_MAX ou um
+/// dos LIMITES maiores. Também é o maior passo de um while contador.
 pub const CONTADOR_MAX: i128 = (1 << 31) - 1;
+
+/// Limites maiores para o contador, do maior para o menor. Cada laço usa o
+/// maior com que o plano fica igual ao feito com CONTADOR_MAX: as mesmas
+/// contas provadas sem estouro, os mesmos acessos e acumuladores. Assim um
+/// laço de mais de 2^31 voltas, como `for i in range(40000000000)`, também
+/// tem cópia rápida, e nenhum laço perde nada por isso (com `i * i`, por
+/// exemplo, só CONTADOR_MAX serve).
+const LIMITES: [i128; 4] = [1 << 62, 1 << 56, 1 << 48, 1 << 40];
 
 /// Como um índice de lista anda dentro do laço.
 #[derive(Clone)]
@@ -53,6 +63,8 @@ pub struct Acesso {
 }
 
 pub struct Plano {
+    /// O contador fica em [0, contador_max] na cópia rápida.
+    pub contador_max: i128,
     pub acessos: Vec<Acesso>,
     /// Acumuladores: nome e quanto, no mínimo e no máximo, uma volta inteira
     /// pode somar a ele.
@@ -83,6 +95,58 @@ pub fn planeja(
 ) -> Option<Plano> {
     let mut v = Visita::default();
     v.bloco(body);
+    let base = plano_com(
+        CONTADOR_MAX,
+        var,
+        body,
+        &v,
+        checked,
+        pure,
+        tipo,
+        exige_ganho,
+    )?;
+    // O que o plano prova: as faixas dos índices e dos acumuladores (uma
+    // faixa maior podia fazer a conferência antes do laço falhar onde hoje
+    // passa), as reservas e quantas contas ficam sem conferir.
+    let resumo = |p: &Plano| {
+        let indices: Vec<Option<(i128, i128)>> = p
+            .acessos
+            .iter()
+            .map(|a| match a.indice {
+                Indice::Faixa(lo, hi) => Some((lo, hi)),
+                Indice::Contador { .. } => None,
+            })
+            .collect();
+        let contas = v
+            .contas
+            .iter()
+            .filter(|e| faixa(e, var, p.contador_max).is_some())
+            .count();
+        (indices, p.acumula.clone(), p.reservas.len(), contas)
+    };
+    let quer = resumo(&base);
+    for m in LIMITES {
+        if let Some(p) = plano_com(m, var, body, &v, checked, pure, tipo, exige_ganho)
+            && resumo(&p) == quer
+        {
+            return Some(p);
+        }
+    }
+    Some(base)
+}
+
+/// O plano com o contador em [0, max]. `v` é a visita ao corpo.
+#[allow(clippy::too_many_arguments)]
+fn plano_com(
+    max: i128,
+    var: &str,
+    body: &[Stmt],
+    v: &Visita,
+    checked: &Checked,
+    pure: &HashSet<String>,
+    tipo: &dyn Fn(&str) -> Option<Type>,
+    exige_ganho: bool,
+) -> Option<Plano> {
     // Só laços de dentro (sem outro laço no corpo): assim cada comando roda
     // no máximo uma vez por volta, e o código não dobra de tamanho a cada
     // nível de laços.
@@ -123,7 +187,7 @@ pub fn planeja(
                 Some(i) => i,
                 None => continue,
             };
-            let ind = match forma_indice(indice, var, &invariante) {
+            let ind = match forma_indice(indice, var, max, &invariante) {
                 Some(x) => x,
                 None => continue,
             };
@@ -153,7 +217,7 @@ pub fn planeja(
         let (mut lo, mut hi) = (0i128, 0i128);
         let mut ok = true;
         for (menos, e) in somas {
-            match faixa(e, var) {
+            match faixa(e, var, max) {
                 Some((a, b)) => {
                     let (a, b) = if *menos {
                         (-b, a.wrapping_neg())
@@ -212,11 +276,12 @@ pub fn planeja(
         && acessos.is_empty()
         && acumula.is_empty()
         && reservas.is_empty()
-        && !v.conta_com_contador(var)
+        && !v.conta_com_contador(var, max)
     {
         return None;
     }
     Some(Plano {
+        contador_max: max,
         acessos,
         acumula,
         reservas,
@@ -275,24 +340,24 @@ pub fn contador_while(
 }
 
 /// Entre que números fica o resultado desta conta com int, na cópia rápida
-/// (onde o contador `var` está em [0, 2^31))? None se não dá para saber, ou
+/// (onde o contador `var` está em [0, max])? None se não dá para saber, ou
 /// se algum pedaço da conta pode estourar.
-pub fn faixa(e: &Expr, var: &str) -> Option<(i128, i128)> {
+pub fn faixa(e: &Expr, var: &str, max: i128) -> Option<(i128, i128)> {
     use BinOp::*;
     let cabe =
         |(a, b): (i128, i128)| (a >= i64::MIN as i128 && b <= i64::MAX as i128).then_some((a, b));
     match &e.kind {
         ExprKind::Int(k) => Some((*k as i128, *k as i128)),
-        ExprKind::Var(n) if n == var => Some((0, CONTADOR_MAX)),
+        ExprKind::Var(n) if n == var => Some((0, max)),
         ExprKind::Unary(UnOp::Neg, x) => {
-            let (a, b) = faixa(x, var)?;
+            let (a, b) = faixa(x, var, max)?;
             cabe((-b, -a))
         }
         ExprKind::Binary(op, l, r) => {
-            let (a, b) = faixa(l, var)?;
+            let (a, b) = faixa(l, var, max)?;
             match op {
                 Add | Sub | Mul => {
-                    let (c, d) = faixa(r, var)?;
+                    let (c, d) = faixa(r, var, max)?;
                     match op {
                         Add => cabe((a + c, b + d)),
                         Sub => cabe((a - d, b - c)),
@@ -375,7 +440,12 @@ pub fn faixa(e: &Expr, var: &str) -> Option<(i128, i128)> {
 }
 
 /// O índice tem uma forma que dá para conferir antes do laço?
-fn forma_indice(e: &Expr, var: &str, invariante: &dyn Fn(&Expr) -> bool) -> Option<Indice> {
+fn forma_indice(
+    e: &Expr,
+    var: &str,
+    max: i128,
+    invariante: &dyn Fn(&Expr) -> bool,
+) -> Option<Indice> {
     let eh_var = |x: &Expr| matches!(&x.kind, ExprKind::Var(n) if n == var);
     match &e.kind {
         _ if eh_var(e) => Some(Indice::Contador {
@@ -400,7 +470,7 @@ fn forma_indice(e: &Expr, var: &str, invariante: &dyn Fn(&Expr) -> bool) -> Opti
                 menos: true,
             })
         }
-        _ => faixa(e, var).map(|(a, b)| Indice::Faixa(a, b)),
+        _ => faixa(e, var, max).map(|(a, b)| Indice::Faixa(a, b)),
     }
 }
 
@@ -461,8 +531,8 @@ struct Visita {
 }
 
 impl Visita {
-    fn conta_com_contador(&self, var: &str) -> bool {
-        self.contas.iter().any(|e| faixa(e, var).is_some())
+    fn conta_com_contador(&self, var: &str, max: i128) -> bool {
+        self.contas.iter().any(|e| faixa(e, var, max).is_some())
     }
 
     fn bloco(&mut self, stmts: &[Stmt]) {

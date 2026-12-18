@@ -42,24 +42,25 @@ A especificação completa está em [`lang/docs/SPEC.md`](lang/docs/SPEC.md).
 
 O lema é ser **mais rápida que C**, com todas as conferências de segurança
 ligadas. Treze programas, cada um escrito em Nyx e em C, no mesmo
-algoritmo (Windows, clang 23, menor tempo de 5 execuções, em ms, contando
-~200 ms para abrir o processo):
+algoritmo (Windows, clang 23, menor tempo de CPU de 5 execuções, em ms; o
+tempo de abrir o processo, que no Windows passa de 200 ms de espera, fica de
+fora):
 
 | Programa    | O que mede                          | C -O2 | C native | Nyx     |
 |-------------|-------------------------------------|------:|---------:|--------:|
-| `fib`       | recursão (`fib(40)`)                |   521 |      528 | **272** |
-| `arvores`   | alocar árvores binárias             |   388 |      388 | **293** |
-| `crivo`     | crivo de Eratóstenes (50 milhões)   |   599 |      591 |     600 |
-| `laco`      | laço com conta simples              |   367 |      321 |     328 |
-| `mandel`    | Mandelbrot (float)                  |   475 |      367 |     379 |
-| `espectral` | spectral-norm (float, funções)      |   421 |      413 |     433 |
-| `textos`    | juntar textos e percorrer letras    |   272 |      276 |     277 |
-| `matriz`    | multiplicar matrizes de float       |   271 |      267 | **263** |
-| `fannkuch`  | permutações em listas pequenas      |   406 |      410 |     415 |
-| `collatz`   | desvios difíceis de prever          |   691 |      687 |     791 |
-| `quicksort` | ordenar 3 milhões de ints           |   474 |      466 |     490 |
-| `dict_int`  | dicionário com chaves int           |   309 |      317 |     392 |
-| `palavras`  | dicionário com chaves de texto      |   287 |      291 |     304 |
+| `fib`       | recursão (`fib(40)`)                |   254 |      260 |  **13** |
+| `arvores`   | alocar árvores binárias             |   126 |      120 |  **23** |
+| `laco`      | laço com conta simples              |    99 |       64 |  **62** |
+| `crivo`     | crivo de Eratóstenes (50 milhões)   |   333 |      323 | **323** |
+| `matriz`    | multiplicar matrizes de float       |    19 |       12 |      14 |
+| `fannkuch`  | permutações em listas pequenas      |   149 |      158 |     156 |
+| `mandel`    | Mandelbrot (float)                  |   227 |      116 |     119 |
+| `quicksort` | ordenar 3 milhões de ints           |   213 |      211 |     226 |
+| `espectral` | spectral-norm (float, funções)      |   156 |      154 | **154** |
+| `textos`    | juntar textos e percorrer letras    |    19 |       19 |      23 |
+| `collatz`   | desvios difíceis de prever          |   421 |      423 |     512 |
+| `dict_int`  | dicionário com chaves int           |    74 |       74 |     108 |
+| `palavras`  | dicionário com chaves de texto      |    21 |       20 |      57 |
 
 Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
 que falta. Os dicionários da Nyx usam um hash com chave secreta sorteada a
@@ -80,6 +81,8 @@ De onde vem a vantagem:
   itens dela nunca ocupam o mesmo lugar.
 
 Para repetir: `bash lang/bench/roda.sh` (ou `roda.sh crivo fib` para alguns).
+Para ver em escala, `bash lang/bench/pesado.sh` roda os mesmos programas com
+números bem maiores (uns 20 segundos cada no C).
 
 ## Como usar
 
