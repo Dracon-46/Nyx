@@ -357,8 +357,8 @@ typedef struct {
     int64_t longe; /* uma busca passou de LIMITE_SONDAS lugares */
     /* A última busca: lugar e hash dela. `if k in d: d[k] += 1` procura a
      * mesma chave duas ou três vezes seguidas; as outras vezes começam aqui.
-     * ult_ok: 0 nada guardado; 1 chave int ult_k (achada ou não); 2 chave
-     * de texto achada (a comparação usa a chave guardada no dicionário). */
+     * ult_ok: 0 nada guardado; 1 chave int ult_k (achada ou não). Chaves de
+     * texto não usam: o caminho curto delas (lugar_texto) já é rápido. */
     int64_t ult_ok;
     int64_t ult_k;
     uint64_t ult_j, ult_h;
@@ -375,7 +375,8 @@ typedef struct {
     uint64_t pre;
 } ChaveTexto;
 
-/* Com 32 bits de marca, a tabela vai até 2^32 lugares; cheia até 2/3. */
+/* Com 32 bits de marca, a tabela vai até 2^32 lugares; cheia até a metade
+ * (2^31 chaves, mais que D_MAX_CHAVES). */
 #define D_MAX_CHAVES 2000000000
 
 /* Chave secreta dos hashes, sorteada uma vez por execução, quando o primeiro
@@ -442,7 +443,7 @@ static uint64_t hash_texto(const char *p, int64_t n) {
  * usa a chave secreta (multiplicações de 128 bits). Sem a chave secreta, não
  * dá para escolher chaves que colidem nele. Mas ele não tem a garantia do
  * SipHash; então, se alguma busca passar por mais de LIMITE_SONDAS lugares
- * (o que, com um hash bom e a tabela no máximo 2/3 cheia, praticamente não
+ * (o que, com um hash bom e a tabela no máximo meio cheia, praticamente não
  * acontece por acaso), o dicionário passa a usar o SipHash para sempre e
  * monta a tabela de novo. Assim o pior caso de uma busca continua limitado,
  * e o caso comum custa duas multiplicações em vez de quatro rodadas do
@@ -496,12 +497,13 @@ static uint64_t prefixo(const char *p, int64_t n) {
 }
 
 /* Hash rápido de um texto cujo prefixo (veja prefixo) é pre. Até 8 bytes,
- * n e pre já são o texto inteiro: duas multiplicações. */
+ * n e pre já são o texto inteiro: uma multiplicação de 128 bits, dobrada. */
+static uint64_t rapido_curto(uint64_t pre, int64_t n) {
+    return dobra(pre ^ chave1 ^ P2, chave0 ^ ((uint64_t)n * P0) ^ P3);
+}
+
 static uint64_t rapido_texto(const char *p, int64_t n, uint64_t pre) {
-    if (n <= 8) {
-        uint64_t h = dobra(pre ^ chave1 ^ P2, chave0 ^ ((uint64_t)n * P0) ^ P3);
-        return dobra(h ^ P0, h ^ chave0 ^ P1);
-    }
+    if (n <= 8) return rapido_curto(pre, n);
     const unsigned char *s = (const unsigned char *)p;
     uint64_t h = chave0 ^ ((uint64_t)n * P0);
     int64_t i = 0;
@@ -627,7 +629,7 @@ static uint64_t procura_texto(NyxDict *d, uint64_t h, const char *p, int64_t n, 
     }
 }
 
-/* Tabela mais de 2/3 cheia: dobra. Cada lugar ocupado vai para a posição que
+/* Tabela mais de meio cheia: dobra. Cada lugar ocupado vai para a posição que
  * a marca dele indica na tabela nova (a marca são os bits de cima do hash). */
 static void cresce_tabela(NyxDict *d) {
     d->ult_ok = 0;
@@ -666,9 +668,11 @@ static char *nova_entrada(NyxDict *d, uint64_t j, uint64_t h) {
     return e;
 }
 
-/* Depois de pôr uma chave: se a tabela passou de 2/3, cresce. */
+/* Depois de pôr uma chave: se a tabela passou da metade, cresce. Mais
+ * vazia, a busca acha a chave (ou o lugar vazio) em menos sondas; a tabela
+ * gasta de 16 a 32 bytes por chave. */
 static void confere_carga(NyxDict *d) {
-    if (d->tamanho * 3 > ((int64_t)1 << d->bits) * 2) cresce_tabela(d);
+    if (d->tamanho * 2 > ((int64_t)1 << d->bits)) cresce_tabela(d);
 }
 
 /* Uma busca foi longe demais com o hash rápido: passa para o SipHash e
@@ -727,25 +731,18 @@ static void *lugar_int(NyxDict *d, int64_t k, int cria) {
     return e + 8;
 }
 
-static void *lugar_texto(NyxDict *d, const char *p, int64_t n, int cria) {
-    /* a última chave achada: compara com a cópia que o dicionário guarda */
-    uint64_t pre = prefixo(p, n);
-    if (d->ult_ok == 2) {
-        uint64_t l = d->lugares[d->ult_j];
-        char *e = entrada(d, (int64_t)(uint32_t)l - 1);
-        if (mesma_chave((const ChaveTexto *)e, p, n, pre)) return e + sizeof(ChaveTexto);
-    }
+/* Busca de chave de texto, o caso geral: chave longa, SipHash, chave nova
+ * (que entra se `cria`), busca que foi longe demais. Fica numa função
+ * separada para o caminho curto (lugar_texto) não pagar por ela. */
+__attribute__((noinline)) static void *lugar_texto_geral(NyxDict *d, const char *p, int64_t n,
+                                                         uint64_t pre, int cria) {
     uint64_t h = d->forte ? hash_texto(p, n) : rapido_texto(p, n, pre);
     uint64_t j = procura_texto(d, h, p, n, pre);
     if (d->longe && !d->forte) {
         fortalece(d);
-        return lugar_texto(d, p, n, cria);
+        return lugar_texto_geral(d, p, n, pre, cria);
     }
     uint64_t l = d->lugares[j];
-    if (l != 0) {
-        d->ult_ok = 2;
-        d->ult_j = j;
-    }
     if (l != 0) return entrada(d, (int64_t)(uint32_t)l - 1) + sizeof(ChaveTexto);
     if (!cria) return NULL;
     char *e = nova_entrada(d, j, h);
@@ -753,6 +750,36 @@ static void *lugar_texto(NyxDict *d, const char *p, int64_t n, int cria) {
     memcpy(e, &c, sizeof c);
     confere_carga(d);
     return e + sizeof(ChaveTexto);
+}
+
+/* Busca de chave de texto. O caminho curto: chave de até 8 bytes que já está
+ * no dicionário, com o hash rápido. Aí n e o prefixo são a chave inteira
+ * (veja ChaveTexto): cada lugar com a mesma marca é conferido só na entrada,
+ * sem ler o texto. Lugar vazio (chave nova) ou busca longa: caso geral, que
+ * faz tudo de novo, com as mesmas regras (inclusive o limite de sondas do
+ * hash adaptativo). */
+static void *lugar_texto(NyxDict *d, const char *p, int64_t n, int cria) {
+    uint64_t pre = prefixo(p, n);
+    if (n <= 8 && !d->forte) {
+        uint64_t h = rapido_curto(pre, n);
+        uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
+        uint32_t marca = (uint32_t)(h >> 32);
+        uint64_t j = inicio(d, h);
+        /* no máximo 64 lugares, e nunca mais que o limite do hash
+         * adaptativo: quem passa dele é o caso geral, que conta as sondas */
+        int limite = LIMITE_SONDAS < 64 ? LIMITE_SONDAS : 64;
+        for (int s = 0; s < limite; s++, j = (j + 1) & mascara) {
+            uint64_t l = d->lugares[j];
+            if (l == 0) {
+                if (!cria) return NULL;
+                break;
+            }
+            if ((uint32_t)(l >> 32) != marca) continue;
+            ChaveTexto *c = (ChaveTexto *)entrada(d, (int64_t)(uint32_t)l - 1);
+            if (c->s.n == n && c->pre == pre) return (char *)c + sizeof(ChaveTexto);
+        }
+    }
+    return lugar_texto_geral(d, p, n, pre, cria);
 }
 
 /* d[k] = v: endereço onde guardar o valor (cria a chave se precisar). */

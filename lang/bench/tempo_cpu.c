@@ -11,7 +11,12 @@
  * O tempo de CPU que o Windows guarda (GetProcessTimes) anda de 15,6 em
  * 15,6 ms; por isso a conta usa os ciclos do processador que o programa
  * gastou (QueryProcessCycleTime), convertidos em milissegundos pela
- * velocidade do contador de ciclos, medida no começo. */
+ * velocidade do contador de ciclos, medida no começo.
+ *
+ * Processadores com núcleos de dois tipos (os da Intel desde a 12ª geração:
+ * núcleos P, rápidos, e E, econômicos) dão tempos muito diferentes conforme
+ * o núcleo em que o Windows põe o programa. Por isso o programa medido fica
+ * preso a um núcleo do tipo mais rápido. */
 #include <intrin.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +24,33 @@
 
 /* Ciclos do contador (o mesmo de QueryProcessCycleTime) por milissegundo:
  * conta os ciclos durante 200 ms do relógio de alta precisão. */
+/* Máscara com um processador lógico do tipo mais rápido (a maior "classe
+ * de eficiência"), o último deles; 0 se não deu para saber. */
+static DWORD_PTR nucleo_rapido(void) {
+    ULONG tam = 0;
+    GetSystemCpuSetInformation(NULL, 0, &tam, GetCurrentProcess(), 0);
+    if (tam == 0) return 0;
+    char *buf = malloc(tam);
+    if (!buf || !GetSystemCpuSetInformation((PSYSTEM_CPU_SET_INFORMATION)buf, tam, &tam,
+                                            GetCurrentProcess(), 0)) {
+        free(buf);
+        return 0;
+    }
+    int melhor = -1, qual = -1;
+    for (ULONG i = 0; i < tam;) {
+        PSYSTEM_CPU_SET_INFORMATION c = (PSYSTEM_CPU_SET_INFORMATION)(buf + i);
+        if (c->Type == CpuSetInformation && c->CpuSet.Group == 0 &&
+            c->CpuSet.LogicalProcessorIndex < 8 * sizeof(DWORD_PTR) &&
+            c->CpuSet.EfficiencyClass >= melhor) {
+            melhor = c->CpuSet.EfficiencyClass;
+            qual = c->CpuSet.LogicalProcessorIndex;
+        }
+        i += c->Size;
+    }
+    free(buf);
+    return qual < 0 ? 0 : (DWORD_PTR)1 << qual;
+}
+
 static double ciclos_por_ms(void) {
     LARGE_INTEGER f, a, b;
     QueryPerformanceFrequency(&f);
@@ -36,6 +68,8 @@ int main(int argc, char **argv) {
         return 2;
     }
     int vezes = argc > 2 ? atoi(argv[2]) : 5;
+    DWORD_PTR mascara = nucleo_rapido();
+    if (mascara) SetProcessAffinityMask(GetCurrentProcess(), mascara);
     double melhor = -1, cms = ciclos_por_ms();
     SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
     HANDLE nul = CreateFileA("NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
