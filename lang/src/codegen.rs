@@ -123,6 +123,10 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
 /// supõe o pior), então faltar marca só deixa mais lento, nunca errado.
 const TB_DADOS: &str = ", !tbaa !9001"; // cabeçalho da lista: endereço dos itens
 const TB_TAM: &str = ", !tbaa !9002"; // cabeçalho da lista: quantos itens tem
+/// Para ler o tamanho: além da marca, a faixa [0, 2^56] que o runtime garante
+/// (LISTA_MAX em nyx_rt.c). Com ela o LLVM sabe que i + 1 não estoura depois
+/// de um lista[i] que deu certo.
+const TB_TAM_LE: &str = ", !tbaa !9002, !range !9102";
 const TB_ITEM: &str = ", !tbaa !9004"; // um item de lista
 const TB_CAMPO: &str = ", !tbaa !9005"; // um campo de struct
 
@@ -140,6 +144,7 @@ const TBAA: &str = "
 !9005 = !{!9014, !9014, i64 0}
 !9100 = !{}
 !9101 = !{i8 0, i8 2}
+!9102 = !{i64 0, i64 72057594037927937}
 ";
 
 const RUNTIME_DECLS: &str = "
@@ -277,20 +282,36 @@ pelo_tamanho:
   ret i32 %r
 }
 
-; s[i]: o byte i como texto de tamanho 1. Índice negativo conta do fim.
-; Fora do texto, para o programa com a linha do erro.
+; s[i]: o byte i como texto de tamanho 1. Vale de 0 a n-1 (s[-k] com k fixo
+; no código usa nyx_str_index_fim). Fora do texto, para o programa com a
+; linha do erro.
 define internal %nyx.str @nyx_str_index(%nyx.str %s, i64 %i, i64 %linha) {
 entry:
   %p = extractvalue %nyx.str %s, 0
   %n = extractvalue %nyx.str %s, 1
-  %negativo = icmp slt i64 %i, 0
-  %do_fim = add i64 %i, %n
-  %j = select i1 %negativo, i64 %do_fim, i64 %i
-  ; comparação sem sinal: um teste só cobre j < 0 e j >= n
-  %dentro = icmp ult i64 %j, %n
+  ; comparação sem sinal: um teste só cobre i < 0 e i >= n
+  %dentro = icmp ult i64 %i, %n
   br i1 %dentro, label %ok, label %erro
 erro:
   call void @nyx_erro_indice(i64 %i, i64 %n, i64 %linha)
+  unreachable
+ok:
+  %q = getelementptr i8, ptr %p, i64 %i
+  %r0 = insertvalue %nyx.str undef, ptr %q, 0
+  %r = insertvalue %nyx.str %r0, i64 1, 1
+  ret %nyx.str %r
+}
+
+; s[-k] com k fixo no código (como s[-1]): conta do fim.
+define internal %nyx.str @nyx_str_index_fim(%nyx.str %s, i64 %k, i64 %linha) {
+entry:
+  %p = extractvalue %nyx.str %s, 0
+  %n = extractvalue %nyx.str %s, 1
+  %j = add i64 %n, %k
+  %dentro = icmp ult i64 %j, %n
+  br i1 %dentro, label %ok, label %erro_fim
+erro_fim:
+  call void @nyx_erro_indice(i64 %k, i64 %n, i64 %linha)
   unreachable
 ok:
   %q = getelementptr i8, ptr %p, i64 %j
@@ -326,19 +347,37 @@ entry:
   ret %nyx.str %r
 }
 
-; Endereço do item i da lista (cada item com `tam` bytes). Índice negativo
-; conta do fim; fora da lista, para o programa com a linha do erro.
+; Endereço do item i da lista (cada item com `tam` bytes). Vale de 0 a n-1;
+; fora disso (negativo também), para o programa com a linha do erro. Uma
+; comparação sem sinal cobre os dois lados: um i negativo vira um número
+; enorme. Depois dela, o LLVM sabe que 0 <= i < n <= 2^56, e que i + 1 e
+; i - 1 não estouram.
 define internal ptr @nyx_list_slot(ptr %l, i64 %i, i64 %tam, i64 %linha) {
 entry:
   %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
-  %n = load i64, ptr %pn, !tbaa !9002
-  %negativo = icmp slt i64 %i, 0
-  %do_fim = add i64 %i, %n
-  %j = select i1 %negativo, i64 %do_fim, i64 %i
-  %dentro = icmp ult i64 %j, %n
+  %n = load i64, ptr %pn, !tbaa !9002, !range !9102
+  %dentro = icmp ult i64 %i, %n
   br i1 %dentro, label %ok, label %erro
 erro:
   call void @nyx_erro_indice_lista(i64 %i, i64 %n, i64 %linha)
+  unreachable
+ok:
+  %dados = load ptr, ptr %l, !tbaa !9001
+  %bytes = mul i64 %i, %tam
+  %q = getelementptr i8, ptr %dados, i64 %bytes
+  ret ptr %q
+}
+
+; lista[-k] com k fixo no código (como l[-1]): conta do fim.
+define internal ptr @nyx_list_slot_fim(ptr %l, i64 %k, i64 %tam, i64 %linha) {
+entry:
+  %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
+  %n = load i64, ptr %pn, !tbaa !9002, !range !9102
+  %j = add i64 %n, %k
+  %dentro = icmp ult i64 %j, %n
+  br i1 %dentro, label %ok, label %erro
+erro:
+  call void @nyx_erro_indice_lista(i64 %k, i64 %n, i64 %linha)
   unreachable
 ok:
   %dados = load ptr, ptr %l, !tbaa !9001
@@ -353,7 +392,7 @@ define internal ptr @nyx_list_push(ptr %l, i64 %tam) {
 entry:
   %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
   %pcap = getelementptr %nyx.list, ptr %l, i32 0, i32 2
-  %n = load i64, ptr %pn, !tbaa !9002
+  %n = load i64, ptr %pn, !tbaa !9002, !range !9102
   %cap = load i64, ptr %pcap, !tbaa !9003
   %cheia = icmp eq i64 %n, %cap
   br i1 %cheia, label %cresce, label %guarda
@@ -374,7 +413,7 @@ guarda:
 define internal ptr @nyx_list_pop(ptr %l, i64 %tam, i64 %linha) {
 entry:
   %pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1
-  %n = load i64, ptr %pn, !tbaa !9002
+  %n = load i64, ptr %pn, !tbaa !9002, !range !9102
   %vazia = icmp eq i64 %n, 0
   br i1 %vazia, label %erro, label %ok
 erro:
@@ -952,6 +991,13 @@ struct Gen<'a> {
     divisao_exata: Option<(String, i64)>,
 }
 
+/// Um índice já calculado (veja Gen::indice): o valor e o sufixo da função
+/// do runtime ("" para 0..n-1, "_fim" para um número fixo negativo).
+struct Posicao {
+    op: String,
+    fim: &'static str,
+}
+
 /// O que vale dentro da cópia rápida de um laço.
 struct Rapido {
     /// a variável do laço, que fica em [0, 2^31)
@@ -1355,11 +1401,11 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Index(value, index) => {
                 let s = self.expr(value);
-                let i = self.expr(index);
+                let i = self.indice(index);
                 let t = self.new_tmp();
                 self.emit(&format!(
-                    "{} = call %nyx.str @nyx_str_index(%nyx.str {}, i64 {}, i64 {})",
-                    t, s.op, i.op, e.line
+                    "{} = call %nyx.str @nyx_str_index{}(%nyx.str {}, i64 {}, i64 {})",
+                    t, i.fim, s.op, i.op, e.line
                 ));
                 Val { op: t, ty }
             }
@@ -1638,7 +1684,7 @@ impl<'a> Gen<'a> {
                             "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
                             pn, c.op
                         ));
-                        self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM));
+                        self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM_LE));
                     }
                 }
                 self.emit(&format!("{} = icmp slt i64 {}, {}", cond, i, n));
@@ -1906,7 +1952,7 @@ impl<'a> Gen<'a> {
                         "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
                         pn, l
                     ));
-                    self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM));
+                    self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM_LE));
                     self.emit(&format!("{} = load ptr, ptr {}{}", dados, l, TB_DADOS));
                     cabecalhos.insert(ac.lista.clone(), (dados.clone(), n.clone()));
                     (dados, n)
@@ -2442,18 +2488,44 @@ impl<'a> Gen<'a> {
             return p;
         }
         let l = self.expr(lista);
-        let i = self.expr(indice);
-        self.list_slot(&l.op, &i.op, elem, line)
+        let i = self.indice(indice);
+        self.list_slot(&l.op, &i, elem, line)
+    }
+
+    /// Um índice de lista ou de texto. Vale de 0 a n-1; só um número fixo
+    /// negativo escrito no código (como `l[-1]`) conta do fim. Um índice
+    /// calculado que dá negativo é erro: quase sempre é um `i - 1` que passou
+    /// do começo, e contar do fim esconderia o bug.
+    fn indice(&mut self, e: &Expr) -> Posicao {
+        let fixo = match &e.kind {
+            ExprKind::Int(k) if *k < 0 => Some(*k),
+            ExprKind::Unary(UnOp::Neg, x) => match x.kind {
+                ExprKind::Int(k) if k > 0 => Some(-k),
+                _ => None,
+            },
+            _ => None,
+        };
+        match fixo {
+            Some(k) => Posicao {
+                op: k.to_string(),
+                fim: "_fim",
+            },
+            None => Posicao {
+                op: self.expr(e).op,
+                fim: "",
+            },
+        }
     }
 
     /// Endereço do item `i` da lista `l`, cujos itens são do tipo `elem`.
-    fn list_slot(&mut self, l: &str, i: &str, elem: &Type, line: usize) -> String {
+    fn list_slot(&mut self, l: &str, i: &Posicao, elem: &Type, line: usize) -> String {
         let t = self.new_tmp();
         self.emit(&format!(
-            "{} = call ptr @nyx_list_slot(ptr {}, i64 {}, i64 {}, i64 {})",
+            "{} = call ptr @nyx_list_slot{}(ptr {}, i64 {}, i64 {}, i64 {})",
             t,
+            i.fim,
             l,
-            i,
+            i.op,
             item_size(elem),
             line
         ));
@@ -2517,7 +2589,7 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
                     pn, l.op
                 ));
-                self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM));
+                self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM_LE));
                 self.emit(&format!("{} = add nsw i64 {}, 1", n1, n));
                 self.emit(&format!("store i64 {}, ptr {}{}", n1, pn, TB_TAM));
                 self.emit(&format!("{} = load ptr, ptr {}{}", dados, l.op, TB_DADOS));
@@ -2587,8 +2659,8 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 let l = self.expr(target);
-                let i = self.expr(index);
-                let slot = self.list_slot(&l.op, &i.op, &elem, line);
+                let i = self.indice(index);
+                let slot = self.list_slot(&l.op, &i, &elem, line);
                 let old = self.new_tmp();
                 self.carrega_item(&old, lt, &slot);
                 let old = Val {
@@ -2600,7 +2672,7 @@ impl<'a> Gen<'a> {
                 // Endereço calculado de novo: o valor pode ter chamado uma
                 // função que fez a lista crescer (e mudar de lugar na memória).
                 // Sem chamadas no meio, o LLVM percebe que é o mesmo e reaproveita.
-                (self.list_slot(&l.op, &i.op, &elem, line), new)
+                (self.list_slot(&l.op, &i, &elem, line), new)
             }
         };
         self.guarda_item(lt, &new.1.op, &new.0);
@@ -2721,7 +2793,7 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
                     pn, c.op
                 ));
-                self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM));
+                self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM_LE));
                 self.emit(&format!("{} = load ptr, ptr {}{}", dados, c.op, TB_DADOS));
                 let antes = self.cur_block.clone();
                 let laco = self.new_label("in_laco");
@@ -2969,7 +3041,7 @@ impl<'a> Gen<'a> {
         let lt = llty(&elem);
         self.emit("call void @nyx_print_abre()");
         self.emit("%pn = getelementptr %nyx.list, ptr %l, i32 0, i32 1");
-        self.emit(&format!("%n = load i64, ptr %pn{}", TB_TAM));
+        self.emit(&format!("%n = load i64, ptr %pn{}", TB_TAM_LE));
         self.emit(&format!("%dados = load ptr, ptr %l{}", TB_DADOS));
         self.terminate("br label %laco");
         self.start_block("laco");
@@ -3230,7 +3302,7 @@ impl<'a> Gen<'a> {
                     "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
                     pn, v.op
                 ));
-                self.emit(&format!("{} = load i64, ptr {}{}", t, pn, TB_TAM));
+                self.emit(&format!("{} = load i64, ptr {}{}", t, pn, TB_TAM_LE));
             }
             ("len", _) => self.emit(&format!("{} = extractvalue %nyx.str {}, 1", t, v.op)),
             ("int", _) | ("float", _) | ("ord", _) => {
@@ -3300,7 +3372,7 @@ impl<'a> Gen<'a> {
                 // o byte i do texto, como número de 0 a 255: o mesmo endereço
                 // que s[i] (com a checagem de limites) e um load de 1 byte
                 let s = self.expr(&args[0]);
-                let i = self.expr(&args[1]);
+                let i = self.indice(&args[1]);
                 let (c, p, b, t) = (
                     self.new_tmp(),
                     self.new_tmp(),
@@ -3308,8 +3380,8 @@ impl<'a> Gen<'a> {
                     self.new_tmp(),
                 );
                 self.emit(&format!(
-                    "{} = call %nyx.str @nyx_str_index(%nyx.str {}, i64 {}, i64 {})",
-                    c, s.op, i.op, line
+                    "{} = call %nyx.str @nyx_str_index{}(%nyx.str {}, i64 {}, i64 {})",
+                    c, i.fim, s.op, i.op, line
                 ));
                 self.emit(&format!("{} = extractvalue %nyx.str {}, 0", p, c));
                 self.emit(&format!("{} = load i8, ptr {}", b, p));

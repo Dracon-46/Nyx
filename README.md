@@ -47,19 +47,19 @@ algoritmo (Windows, clang 23, menor tempo de 5 execuções, em ms, contando
 
 | Programa    | O que mede                          | C -O2 | C native | Nyx     |
 |-------------|-------------------------------------|------:|---------:|--------:|
-| `fib`       | recursão (`fib(40)`)                |   534 |      534 | **251** |
-| `arvores`   | alocar árvores binárias             |   360 |      368 | **264** |
-| `crivo`     | crivo de Eratóstenes (50 milhões)   |   573 |      570 | **560** |
-| `laco`      | laço com conta simples              |   338 |      301 |     303 |
-| `mandel`    | Mandelbrot (float)                  |   466 |      357 |     360 |
-| `espectral` | spectral-norm (float, funções)      |   394 |      407 |     395 |
-| `textos`    | juntar textos e percorrer letras    |   261 |      260 |     261 |
-| `matriz`    | multiplicar matrizes de float       |   253 |      244 |     266 |
-| `fannkuch`  | permutações em listas pequenas      |   402 |      418 |     425 |
-| `collatz`   | desvios difíceis de prever          |   663 |      661 |     761 |
-| `quicksort` | ordenar 3 milhões de ints           |   465 |      452 |     549 |
-| `dict_int`  | dicionário com chaves int           |   303 |      304 |     362 |
-| `palavras`  | dicionário com chaves de texto      |   257 |      255 |     352 |
+| `fib`       | recursão (`fib(40)`)                |   521 |      528 | **272** |
+| `arvores`   | alocar árvores binárias             |   388 |      388 | **293** |
+| `crivo`     | crivo de Eratóstenes (50 milhões)   |   599 |      591 |     600 |
+| `laco`      | laço com conta simples              |   367 |      321 |     328 |
+| `mandel`    | Mandelbrot (float)                  |   475 |      367 |     379 |
+| `espectral` | spectral-norm (float, funções)      |   421 |      413 |     433 |
+| `textos`    | juntar textos e percorrer letras    |   272 |      276 |     277 |
+| `matriz`    | multiplicar matrizes de float       |   271 |      267 | **263** |
+| `fannkuch`  | permutações em listas pequenas      |   406 |      410 |     415 |
+| `collatz`   | desvios difíceis de prever          |   691 |      687 |     791 |
+| `quicksort` | ordenar 3 milhões de ints           |   474 |      466 |     490 |
+| `dict_int`  | dicionário com chaves int           |   337 |      341 |     409 |
+| `palavras`  | dicionário com chaves de texto      |   276 |      278 |     350 |
 
 Em negrito, onde a Nyx já é mais rápida. As linhas de baixo são o trabalho
 que falta. Os dicionários da Nyx usam um hash com chave secreta sorteada a
