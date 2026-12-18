@@ -1,0 +1,51 @@
+# while que varre uma lista: `while L[v] op x: v += 1` (ou -= 1). v tem que
+# terminar no primeiro índice que não passou, parando em qualquer posição
+# (no começo, no meio, nas pontas) e em listas curtas.
+a: list[int] = []
+for i in range(40):
+    a.append(i * 3 % 17)
+
+# sobe, para em todas as posições possíveis (dentro do bloco e nas pontas)
+s = 0
+for parada in range(40):
+    b: list[int] = []
+    for i in range(40):
+        b.append(0)
+    b[parada] = 9
+    i = 0
+    while b[i] < 5:
+        i += 1
+    j = 39
+    while b[j] != 9:
+        j -= 1
+    k = 0
+    while 5 > b[k]:
+        k += 1
+    s += i * 1000000 + j * 1000 + k
+    if i != parada or j != parada or k != parada:
+        print("errado", parada, i, j, k)
+print(s)
+
+# começando no meio, com <=, >=, == e variável do outro lado
+p = 8
+i = 3
+while a[i] <= p:
+    i += 1
+j = 30
+while a[j] >= 2:
+    j -= 1
+z = 0
+while a[z] == 0:
+    z += 1
+print(i, j, z)
+
+# lista curta (menos de 8 itens): só a volta conferida
+c = [1, 1, 2]
+i = 0
+while c[i] == 1:
+    i += 1
+print(i)
+i = 2
+while c[i] > 1:
+    i -= 1
+print(i)

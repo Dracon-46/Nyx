@@ -377,6 +377,11 @@ typedef struct {
     int64_t ult_ok;
     int64_t ult_k;
     uint64_t ult_j, ult_h;
+    /* 1: o código gerado adianta a leitura das buscas futuras (veja
+     * src/adianta.rs). Só com chave int, hash rápido e tabela de 2^16
+     * lugares ou mais (512 KB): numa menor, tudo já está no cache, e o
+     * prefetch só custaria. Atualizado quando a tabela cresce ou fortalece. */
+    int64_t adianta;
 } NyxDict;
 
 /* Chave de texto numa entrada: o texto e os primeiros 8 bytes dele (com
@@ -398,8 +403,12 @@ typedef struct {
  * dicionário é criado (programas sem dicionário não pagam o sorteio).
  * Sem ela, quem escolhe as chaves de um dicionário (lidas de um arquivo ou
  * de um argumento) poderia escolher chaves que caem todas no mesmo lugar da
- * tabela, e cada busca passaria por todas elas (ataque HashDoS). */
-static uint64_t chave0, chave1;
+ * tabela, e cada busca passaria por todas elas (ataque HashDoS).
+ * Não são static: o código gerado lê as duas para adiantar a leitura dos
+ * dicionários grandes (veja src/adianta.rs), com o mesmo hash de lugar_int. */
+uint64_t nyx_chave0, nyx_chave1;
+#define chave0 nyx_chave0
+#define chave1 nyx_chave1
 static int chaves_prontas;
 
 #define ROTL(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
@@ -626,6 +635,7 @@ NyxDict *nyx_dict_new(int64_t chave_texto, int64_t tam_valor) {
     d->forte = 0;
     d->longe = 0;
     d->ult_ok = 0;
+    d->adianta = 0;
     return d;
 }
 
@@ -687,6 +697,7 @@ static void cresce_tabela(NyxDict *d) {
         d->lugares[j] = l;
     }
     free(antiga);
+    d->adianta = !d->chave_texto && !d->forte && d->bits >= 16;
 }
 
 /* Chave nova no lugar vazio j: abre uma entrada no fim, com o valor zerado,
@@ -722,6 +733,7 @@ static void fortalece(NyxDict *d) {
     d->ult_ok = 0;
     d->forte = 1;
     d->longe = 0;
+    d->adianta = 0;
     int64_t n = (int64_t)1 << d->bits;
     memset(d->lugares, 0, (size_t)n * sizeof(uint64_t));
     uint64_t mascara = (uint64_t)n - 1;

@@ -8,6 +8,7 @@
 //!   nyx tokens arquivo.nyx           mostra os tokens (para conferir o lexer em Nyx)
 //!   nyx ast    arquivo.nyx           mostra a árvore (para conferir o parser em Nyx)
 
+mod adianta;
 mod ast;
 mod checker;
 mod codegen;
@@ -16,6 +17,7 @@ mod error;
 mod lexer;
 mod loader;
 mod parser;
+mod ponteiros;
 mod pure;
 mod rapido;
 

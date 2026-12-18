@@ -19,6 +19,7 @@ int main(void) {
     NyxDict *d = nyx_dict_new(0, 8);
     for (int64_t k = 0; k < 5000; k++) *(int64_t *)nyx_dict_put_int(d, k * 7) = k;
     confere(d->forte == 1, "dict int passou para o SipHash");
+    confere(d->adianta == 0, "dict int com SipHash não pede prefetch");
     confere(d->tamanho == 5000, "dict int tem 5000 chaves");
     int ok = 1;
     for (int64_t k = 0; k < 5000; k++) {

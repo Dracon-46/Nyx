@@ -7,8 +7,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use crate::adianta;
 use crate::ast::*;
 use crate::checker::{Checked, MAIN};
+use crate::ponteiros;
 use crate::rapido::{self, Indice, Plano};
 
 /// `files`: o nome de cada arquivo do programa, para os erros em tempo de
@@ -31,6 +33,7 @@ pub fn generate(prog: &Program, checked: &Checked, files: &[String]) -> String {
         printer_code: String::new(),
         pure: crate::pure::pure_functions(checked),
         rapido: None,
+        ponteiros: None,
         divisao_exata: None,
     };
     let mut body = String::new();
@@ -214,10 +217,20 @@ declare ptr @nyx_aloca(i64)
 declare nonnull ptr @nyx_str_junta(ptr, i64, ptr, i64)
 declare i32 @memcmp(ptr, ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+; Distâncias, em voltas, do prefetch dos dicionários (veja adianta.rs e
+; Gen::adianta): a entrada da chave de daqui a 20 voltas, o lugar da de
+; daqui a 40. Medidas em bench/dict_int: de 16/32 a 32/64 dá quase o mesmo.
+; Não são internal nem constant: o LLVM não pode saber que nunca mudam.
+@nyx_adianta_perto = global i64 20
+@nyx_adianta_longe = global i64 40
+@nyx_chave0 = external global i64
+@nyx_chave1 = external global i64
+declare void @llvm.prefetch.p0(ptr, i32, i32, i32)
 declare i64 @llvm.smax.i64(i64, i64)
 declare i64 @llvm.smin.i64(i64, i64)
 declare double @llvm.pow.f64(double, double)
 declare double @llvm.floor.f64(double)
+declare double @llvm.fmuladd.f64(double, double, double)
 declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
 declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
@@ -936,6 +949,140 @@ entry:
   %res = add i64 %q, %menos_um
   ret i64 %res
 }
+
+; Prefetch das buscas futuras num dicionário de chave int (veja
+; src/adianta.rs). @nyx_dict_grande: vale a pena? O runtime diz no campo 15
+; do NyxDict (adianta): só num dicionário grande, com o hash rápido. Outros
+; campos lidos: 4 tam_entrada, 6 entradas, 7 lugares, 8 bits.
+define internal i1 @nyx_dict_grande(ptr %d) alwaysinline {
+  %p = getelementptr i64, ptr %d, i64 15
+  %a = load i64, ptr %p
+  %vale = icmp ne i64 %a, 0
+  ret i1 %vale
+}
+
+; Caminho curto de busca com chave de texto curto (1 a 8 bytes): o mesmo de
+; lugar_texto no runtime, colado no programa para não pagar a chamada. Só
+; com o hash rápido (campo 9, forte, zerado); hash rapido_curto:
+; dobra(pre ^ chave1 ^ P2, chave0 ^ n * P0 ^ P3), com pre os 8 bytes do
+; texto (o primeiro campo, na forma curta) e n o tamanho. Até 8 lugares;
+; acha a chave pela marca (32 bits de cima do lugar e do hash) e por n e
+; pre da ChaveTexto (24 bytes: texto, tamanho, pre; o valor vem depois).
+; Devolve o endereço do valor, ou null: chave longa, hash forte, lugar
+; vazio (chave nova) ou busca longa. Aí quem chamou pergunta ao runtime,
+; que decide tudo de novo com as mesmas regras.
+define internal ptr @nyx_dict_texto_acha(ptr %d, ptr %a, i64 %b) alwaysinline {
+entry:
+  %curto = icmp slt i64 %b, 0
+  br i1 %curto, label %olha_forte, label %nao
+olha_forte:
+  %pforte = getelementptr i64, ptr %d, i64 9
+  %forte = load i64, ptr %pforte
+  %fraco = icmp eq i64 %forte, 0
+  br i1 %fraco, label %hash, label %nao
+hash:
+  %pre = ptrtoint ptr %a to i64
+  %n = and i64 %b, 9223372036854775807
+  %k1 = load i64, ptr @nyx_chave1
+  %k0 = load i64, ptr @nyx_chave0
+  %x1 = xor i64 %pre, %k1
+  %x = xor i64 %x1, -8161530843051276573
+  %np = mul i64 %n, -6884282663029611473
+  %y1 = xor i64 %k0, %np
+  %y = xor i64 %y1, 6384245875588680899
+  %xw = zext i64 %x to i128
+  %yw = zext i64 %y to i128
+  %m = mul i128 %xw, %yw
+  %lo = trunc i128 %m to i64
+  %m_hi = lshr i128 %m, 64
+  %hi = trunc i128 %m_hi to i64
+  %h = xor i64 %lo, %hi
+  %pbits = getelementptr i64, ptr %d, i64 8
+  %bits = load i64, ptr %pbits
+  %desloca = sub i64 64, %bits
+  %j0 = lshr i64 %h, %desloca
+  %marca = lshr i64 %h, 32
+  %tam = shl i64 1, %bits
+  %mascara = add i64 %tam, -1
+  %plug = getelementptr i64, ptr %d, i64 7
+  %lugares = load ptr, ptr %plug
+  %pent = getelementptr i64, ptr %d, i64 6
+  %entradas = load ptr, ptr %pent
+  %pte = getelementptr i64, ptr %d, i64 4
+  %te = load i64, ptr %pte
+  br label %sonda
+sonda:
+  %j = phi i64 [ %j0, %hash ], [ %jn, %prox ]
+  %s = phi i64 [ 0, %hash ], [ %sn, %prox ]
+  %pl = getelementptr i64, ptr %lugares, i64 %j
+  %l = load i64, ptr %pl
+  %vazio = icmp eq i64 %l, 0
+  br i1 %vazio, label %nao, label %olha_marca
+olha_marca:
+  %lm = lshr i64 %l, 32
+  %mesma = icmp eq i64 %lm, %marca
+  br i1 %mesma, label %confere, label %prox
+confere:
+  %i = and i64 %l, 4294967295
+  %i0 = add i64 %i, -1
+  %off = mul i64 %i0, %te
+  %e = getelementptr i8, ptr %entradas, i64 %off
+  %pen = getelementptr i8, ptr %e, i64 8
+  %en = load i64, ptr %pen
+  %pep = getelementptr i8, ptr %e, i64 16
+  %ep = load i64, ptr %pep
+  %ok1 = icmp eq i64 %en, %b
+  %ok2 = icmp eq i64 %ep, %pre
+  %ok = and i1 %ok1, %ok2
+  br i1 %ok, label %achou, label %prox
+achou:
+  %v = getelementptr i8, ptr %e, i64 24
+  ret ptr %v
+prox:
+  %jn1 = add i64 %j, 1
+  %jn = and i64 %jn1, %mascara
+  %sn = add i64 %s, 1
+  %mais = icmp ult i64 %sn, 8
+  br i1 %mais, label %sonda, label %nao
+nao:
+  ret ptr null
+}
+
+; @nyx_dict_adianta: pede o lugar da chave k2 na tabela e a entrada da
+; chave k1 (cujo lugar foi pedido voltas antes), com o mesmo hash de
+; lugar_int no runtime: k * (chave1 | 1) + chave0, bits de cima. O lugar
+; lido está sempre dentro da tabela (o deslocamento deixa só `bits` bits); a
+; entrada pode ser de mentira (lugar vazio), mas prefetch nunca falha.
+define internal void @nyx_dict_adianta(ptr %d, i64 %k1, i64 %k2) alwaysinline {
+  %pbits = getelementptr i64, ptr %d, i64 8
+  %bits = load i64, ptr %pbits
+  %c1 = load i64, ptr @nyx_chave1
+  %a = or i64 %c1, 1
+  %b = load i64, ptr @nyx_chave0
+  %desloca = sub i64 64, %bits
+  %plug = getelementptr i64, ptr %d, i64 7
+  %lugares = load ptr, ptr %plug
+  %m2 = mul i64 %k2, %a
+  %h2 = add i64 %m2, %b
+  %j2 = lshr i64 %h2, %desloca
+  %p2 = getelementptr i64, ptr %lugares, i64 %j2
+  call void @llvm.prefetch.p0(ptr %p2, i32 0, i32 3, i32 1)
+  %m1 = mul i64 %k1, %a
+  %h1 = add i64 %m1, %b
+  %j1 = lshr i64 %h1, %desloca
+  %p1 = getelementptr i64, ptr %lugares, i64 %j1
+  %l1 = load i64, ptr %p1
+  %i1 = and i64 %l1, 4294967295
+  %i0 = add i64 %i1, -1
+  %pte = getelementptr i64, ptr %d, i64 4
+  %te = load i64, ptr %pte
+  %pent = getelementptr i64, ptr %d, i64 6
+  %entradas = load ptr, ptr %pent
+  %off = mul i64 %i0, %te
+  %e = getelementptr i8, ptr %entradas, i64 %off
+  call void @llvm.prefetch.p0(ptr %e, i32 0, i32 3, i32 1)
+  ret void
+}
 "#;
 
 fn llty(t: &Type) -> &'static str {
@@ -1249,6 +1396,9 @@ struct Gen<'a> {
     /// Enquanto gera a cópia rápida de um laço (veja rapido.rs): o que foi
     /// conferido antes dele. Fora disso, None.
     rapido: Option<Rapido>,
+    /// Na cópia sem conferências de um laço de dois ponteiros (veja
+    /// ponteiros.rs): as variáveis i e j, e as listas.
+    ponteiros: Option<ponteiros::DoisPonteiros>,
     /// Enquanto calcula o lado `sim` de um `if x % k == 0` que virou select:
     /// (x, k). Ali x / k é exata.
     divisao_exata: Option<(String, i64)>,
@@ -1543,6 +1693,11 @@ impl<'a> Gen<'a> {
                 let tipo = |n: &str| vars.get(n).map(|(_, t)| t.clone());
                 let contador = rapido::contador_while(cond, body, &tipo);
                 if self.rapido.is_none()
+                    && self.ponteiros.is_none()
+                    && let Some(p) = ponteiros::detecta(cond, body, &tipo)
+                {
+                    self.while_ponteiros(cond, body, p);
+                } else if self.rapido.is_none()
                     && let Some(w) = contador
                     && let Some(plano) = self.planeja(&w.var, &body[..body.len() - 1], false)
                 {
@@ -2005,6 +2160,9 @@ impl<'a> Gen<'a> {
             }
         };
         self.emit(&format!("store {} {}, ptr {}", lt, x, slot));
+        if let Some((_, _, step)) = &range {
+            self.adianta(var, &i, step, body);
+        }
         // continue vai para o passo (não para o teste), para o contador andar
         self.loops.push((passo.clone(), end.clone()));
         self.block(body);
@@ -2038,6 +2196,167 @@ impl<'a> Gen<'a> {
             self.terminate(&format!("br label %{}", test));
         }
         self.start_block(&end);
+    }
+
+    /// Adianta as buscas em dicionários grandes das próximas voltas (veja
+    /// adianta.rs): a entrada da chave de daqui a @nyx_adianta_perto voltas
+    /// e o lugar da de daqui a @nyx_adianta_longe. `i` é o valor desta volta.
+    fn adianta(&mut self, var: &str, i: &str, step: &str, body: &[Stmt]) {
+        let buscas = adianta::buscas(var, body, &|n| self.vars.get(n).map(|v| v.1.clone()));
+        if buscas.is_empty() {
+            return;
+        }
+        // A distância vem de uma variável global (que o LLVM não sabe ser
+        // fixa), lida dentro do bloco do prefetch. Com um número fixo, ele
+        // criava contadores a mais (i + 20, i + 40) e adiantava parte das
+        // contas para antes do teste: num dicionário pequeno, toda volta
+        // pagava por elas (bench: 10% mais lento).
+        let futuro = |g: &mut Self, global: &str| {
+            let (v, dp, f) = (g.new_tmp(), g.new_tmp(), g.new_tmp());
+            g.emit(&format!("{} = load i64, ptr {}", v, global));
+            g.emit(&format!("{} = mul i64 {}, {}", dp, step, v));
+            g.emit(&format!("{} = add i64 {}, {}", f, i, dp));
+            f
+        };
+        for b in buscas {
+            // as contas das chaves ficam depois do teste: num dicionário
+            // pequeno, a volta só paga o teste
+            let (slot, _) = self.vars[&b.dict].clone();
+            let (d, vale) = (self.new_tmp(), self.new_tmp());
+            self.emit(&format!("{} = load ptr, ptr {}", d, slot));
+            self.emit(&format!("{} = call i1 @nyx_dict_grande(ptr {})", vale, d));
+            let pede = self.new_label("adianta");
+            let segue = self.new_label("adianta_fim");
+            self.terminate(&format!(
+                "br i1 {}, label %{}, label %{}",
+                vale, pede, segue
+            ));
+            self.start_block(&pede);
+            let perto = futuro(self, "@nyx_adianta_perto");
+            let longe = futuro(self, "@nyx_adianta_longe");
+            let k1 = self.conta_solta(&b.chave, var, &perto);
+            let k2 = self.conta_solta(&b.chave, var, &longe);
+            self.emit(&format!(
+                "call void @nyx_dict_adianta(ptr {}, i64 {}, i64 {})",
+                d, k1, k2
+            ));
+            self.branch_to(&segue);
+            self.start_block(&segue);
+        }
+    }
+
+    /// A conta e (de adianta::buscas) com `var` valendo `valor_i`, sem conferir
+    /// estouro: o resultado só serve de palpite para um prefetch. Divisões
+    /// só por número fixo, que não é 0 nem -1 (adianta::buscas garante).
+    fn conta_solta(&mut self, e: &Expr, var: &str, valor_i: &str) -> String {
+        match &e.kind {
+            ExprKind::Int(c) => c.to_string(),
+            ExprKind::Var(n) if n == var => valor_i.to_string(),
+            ExprKind::Var(n) => {
+                let (slot, _) = self.vars[n].clone();
+                let t = self.new_tmp();
+                self.emit(&format!("{} = load i64, ptr {}", t, slot));
+                t
+            }
+            ExprKind::Unary(op, x) => {
+                let x = self.conta_solta(x, var, valor_i);
+                let t = self.new_tmp();
+                match op {
+                    UnOp::Neg => self.emit(&format!("{} = sub i64 0, {}", t, x)),
+                    _ => self.emit(&format!("{} = xor i64 {}, -1", t, x)),
+                }
+                t
+            }
+            ExprKind::Binary(op, l, r) => {
+                let a = self.conta_solta(l, var, valor_i);
+                let b = self.conta_solta(r, var, valor_i);
+                let t = self.new_tmp();
+                let inst = match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    BinOp::Mul => "mul",
+                    BinOp::BitAnd => "and",
+                    BinOp::BitOr => "or",
+                    BinOp::BitXor => "xor",
+                    BinOp::Div => "sdiv",
+                    BinOp::Rem => "srem",
+                    BinOp::Shl => "shl",
+                    BinOp::Shr => "ashr",
+                    BinOp::FloorDiv => {
+                        // como @nyx_floordiv_i64, sem conferir (b é fixo)
+                        let (q, rr, x, neg, aj, m1) = (
+                            self.new_tmp(),
+                            self.new_tmp(),
+                            self.new_tmp(),
+                            self.new_tmp(),
+                            self.new_tmp(),
+                            self.new_tmp(),
+                        );
+                        self.emit(&format!("{} = sdiv i64 {}, {}", q, a, b));
+                        self.emit(&format!("{} = srem i64 {}, {}", rr, a, b));
+                        self.emit(&format!("{} = xor i64 {}, {}", x, rr, b));
+                        self.emit(&format!("{} = icmp slt i64 {}, 0", neg, x));
+                        let tem = self.new_tmp();
+                        self.emit(&format!("{} = icmp ne i64 {}, 0", tem, rr));
+                        self.emit(&format!("{} = and i1 {}, {}", aj, tem, neg));
+                        self.emit(&format!("{} = sext i1 {} to i64", m1, aj));
+                        self.emit(&format!("{} = add i64 {}, {}", t, q, m1));
+                        return t;
+                    }
+                    _ => unreachable!("adianta::buscas só aceita essas operações"),
+                };
+                self.emit(&format!("{} = {} i64 {}, {}", t, inst, a, b));
+                t
+            }
+            _ => unreachable!("adianta::buscas só aceita contas de int"),
+        }
+    }
+
+    /// Laço de dois ponteiros (veja ponteiros.rs): se i >= 0 e j < len(L)
+    /// para cada lista L na entrada, roda a cópia sem conferir os índices
+    /// L[i], L[j] nem os passos; senão, o while comum.
+    fn while_ponteiros(&mut self, cond: &Expr, body: &[Stmt], p: ponteiros::DoisPonteiros) {
+        let (i0, j0) = (self.new_tmp(), self.new_tmp());
+        let (si, sj) = (self.vars[&p.i].0.clone(), self.vars[&p.j].0.clone());
+        self.emit(&format!("{} = load i64, ptr {}", i0, si));
+        self.emit(&format!("{} = load i64, ptr {}", j0, sj));
+        let mut ok = self.new_tmp();
+        self.emit(&format!("{} = icmp sge i64 {}, 0", ok, i0));
+        for l in &p.listas {
+            let ls = self.vars[l].0.clone();
+            let (lp, pn, n, c, e) = (
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+            );
+            self.emit(&format!("{} = load ptr, ptr {}", lp, ls));
+            self.emit(&format!(
+                "{} = getelementptr %nyx.list, ptr {}, i32 0, i32 1",
+                pn, lp
+            ));
+            self.emit(&format!("{} = load i64, ptr {}{}", n, pn, TB_TAM_LE));
+            self.emit(&format!("{} = icmp slt i64 {}, {}", c, j0, n));
+            self.emit(&format!("{} = and i1 {}, {}", e, ok, c));
+            ok = e;
+        }
+        let rapido_l = self.new_label("ponteiros");
+        let lento_l = self.new_label("ponteiros_lento");
+        let fim = self.new_label("fim_ponteiros");
+        self.terminate(&format!(
+            "br i1 {}, label %{}, label %{}",
+            ok, rapido_l, lento_l
+        ));
+        self.start_block(&rapido_l);
+        self.ponteiros = Some(p);
+        self.while_normal(cond, body);
+        self.ponteiros = None;
+        self.branch_to(&fim);
+        self.start_block(&lento_l);
+        self.while_normal(cond, body);
+        self.branch_to(&fim);
+        self.start_block(&fim);
     }
 
     /// while comum: confere a condição antes de cada volta.
@@ -2586,6 +2905,31 @@ impl<'a> Gen<'a> {
         let ExprKind::Var(nome) = &lista.kind else {
             return None;
         };
+        // laço de dois ponteiros, na cópia conferida antes (ponteiros.rs)
+        if let Some(p) = &self.ponteiros
+            && let ExprKind::Var(v) = &indice.kind
+            && (*v == p.i || *v == p.j)
+            && p.listas.contains(nome)
+        {
+            let (ls, vs) = (self.vars[nome].0.clone(), self.vars[v].0.clone());
+            let (l, dados, valor_i, q) = (
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+                self.new_tmp(),
+            );
+            self.emit(&format!("{} = load ptr, ptr {}", l, ls));
+            self.emit(&format!("{} = load ptr, ptr {}{}", dados, l, TB_DADOS));
+            self.emit(&format!("{} = load i64, ptr {}", valor_i, vs));
+            self.emit(&format!(
+                "{} = getelementptr inbounds {}, ptr {}, i64 {}",
+                q,
+                llty(elem),
+                dados,
+                valor_i
+            ));
+            return Some(q);
+        }
         let r = self.rapido.as_ref()?;
         let chave = format!("{}[{}]", nome, rapido::chave(indice));
         let (dados, base) = r.listas.get(&chave)?.clone();
@@ -2599,14 +2943,14 @@ impl<'a> Gen<'a> {
         let var_slot = self.vars[&r.var].0.clone();
         let idx = match ac {
             Indice::Contador { menos, .. } => {
-                let iv = self.new_tmp();
-                self.emit(&format!("{} = load i64, ptr {}", iv, var_slot));
+                let valor_i = self.new_tmp();
+                self.emit(&format!("{} = load i64, ptr {}", valor_i, var_slot));
                 match base {
-                    None => iv,
+                    None => valor_i,
                     Some(bv) => {
                         let t = self.new_tmp();
                         let op = if menos { "sub" } else { "add" };
-                        self.emit(&format!("{} = {} nsw i64 {}, {}", t, op, iv, bv));
+                        self.emit(&format!("{} = {} nsw i64 {}, {}", t, op, valor_i, bv));
                         t
                     }
                 }
@@ -2627,6 +2971,15 @@ impl<'a> Gen<'a> {
     /// Na cópia rápida: esta conta com int tem resultado conhecido (veja
     /// rapido::faixa), então não precisa conferir estouro?
     fn sem_conferir(&self, e: &Expr) -> bool {
+        if let Some(p) = &self.ponteiros
+            && let ExprKind::Binary(op, x, um) = &e.kind
+            && let ExprKind::Var(v) = &x.kind
+            && matches!(um.kind, ExprKind::Int(1))
+            && ((*op == BinOp::Add && *v == p.i) || (*op == BinOp::Sub && *v == p.j))
+        {
+            // os passos do laço de dois ponteiros (veja ponteiros.rs)
+            return true;
+        }
         self.rapido
             .as_ref()
             .is_some_and(|r| rapido::faixa(e, &r.var, r.plano.contador_max).is_some())
@@ -2972,7 +3325,33 @@ impl<'a> Gen<'a> {
             let (a, b) = (self.new_tmp(), self.new_tmp());
             self.emit(&format!("{} = extractvalue %nyx.str {}, 0", a, key.op));
             self.emit(&format!("{} = extractvalue %nyx.str {}, 1", b, key.op));
-            format!("_str(ptr {}, ptr {}, i64 {}{})", d, a, b, line)
+            // primeiro o caminho curto, no próprio programa; se ele não
+            // achar, o runtime
+            let (r, nulo) = (self.new_tmp(), self.new_tmp());
+            self.emit(&format!(
+                "{} = call ptr @nyx_dict_texto_acha(ptr {}, ptr {}, i64 {})",
+                r, d, a, b
+            ));
+            self.emit(&format!("{} = icmp eq ptr {}, null", nulo, r));
+            let antes = self.cur_block.clone();
+            let lento = self.new_label("dict_runtime");
+            let fim = self.new_label("dict_achou");
+            self.terminate(&format!("br i1 {}, label %{}, label %{}", nulo, lento, fim));
+            self.start_block(&lento);
+            let t = self.new_tmp();
+            self.emit(&format!(
+                "{} = call ptr @nyx_dict_{}_str(ptr {}, ptr {}, i64 {}{})",
+                t, f, d, a, b, line
+            ));
+            let depois = self.cur_block.clone();
+            self.terminate(&format!("br label %{}", fim));
+            self.start_block(&fim);
+            let v = self.new_tmp();
+            self.emit(&format!(
+                "{} = phi ptr [ {}, %{} ], [ {}, %{} ]",
+                v, r, antes, t, depois
+            ));
+            return v;
         } else {
             format!("_int(ptr {}, i64 {}{})", d, key.op, line)
         };
@@ -3533,9 +3912,76 @@ impl<'a> Gen<'a> {
         if matches!(op, And | Or) {
             return self.short_circuit(op, l, r);
         }
+        if ty == Type::F64
+            && matches!(op, Add | Sub)
+            && let Some(v) = self.fmuladd(op, l, r)
+        {
+            return v;
+        }
         let a = self.expr(l);
         let b = self.expr(r);
         self.binary_vals(op, a, b, ty, line)
+    }
+
+    /// `x * y + c`, `c + x * y`, `x * y - c` e `c - x * y` com float viram
+    /// @llvm.fmuladd, que o LLVM faz numa instrução só (FMA) quando o
+    /// processador tem: como o clang faz com o C. Juntar aqui, e não só com
+    /// a marca `contract`, importa quando o produto aparece duas vezes
+    /// (`zr * zr + zi * zi` e `zr * zr - zi * zi`, em bench/mandel): o
+    /// LLVM calcularia o produto uma vez só e não juntaria mais nada. As
+    /// partes são calculadas na ordem em que estão escritas.
+    fn fmuladd<'e>(&mut self, op: BinOp, l: &'e Expr, r: &'e Expr) -> Option<Val> {
+        fn produto<'e>(g: &Gen, e: &'e Expr) -> Option<(&'e Expr, &'e Expr)> {
+            match &e.kind {
+                ExprKind::Binary(BinOp::Mul, x, y)
+                    if g.ty_of(x) == Type::F64 && g.ty_of(y) == Type::F64 =>
+                {
+                    Some((x, y))
+                }
+                _ => None,
+            }
+        }
+        let (x, y, c, c_primeiro) = if let Some((x, y)) = produto(self, l) {
+            (x, y, r, false)
+        } else if let Some((x, y)) = produto(self, r) {
+            (x, y, l, true)
+        } else {
+            return None;
+        };
+        if self.ty_of(c) != Type::F64 {
+            return None;
+        }
+        let cv = if c_primeiro {
+            Some(self.expr(c).op)
+        } else {
+            None
+        };
+        let mut xv = self.expr(x).op;
+        let yv = self.expr(y).op;
+        let mut cv = match cv {
+            Some(v) => v,
+            None => self.expr(c).op,
+        };
+        // trocar o sinal é exato: x*y - c = x*y + (-c); c - x*y = (-x)*y + c
+        if op == BinOp::Sub {
+            let t = self.new_tmp();
+            if c_primeiro {
+                self.emit(&format!("{} = fneg double {}", t, xv));
+                xv = t;
+            } else {
+                self.emit(&format!("{} = fneg double {}", t, cv));
+                cv = t;
+            }
+        }
+        let t = self.new_tmp();
+        self.emit(&format!(
+            "{} = call contract double @llvm.fmuladd.f64(double {}, double {}, double {})",
+            t, xv, yv, cv
+        ));
+        Some(Val {
+            op: t,
+            ty: Type::F64,
+        })
     }
 
     /// Conta entre dois valores já calculados (usada também por `l[i] += v`).

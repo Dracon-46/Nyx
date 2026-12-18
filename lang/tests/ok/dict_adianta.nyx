@@ -1,0 +1,43 @@
+# Laços que procuram num dicionário grande (mais de 32768 chaves): o código
+# gerado adianta a leitura das buscas das próximas voltas (src/adianta.rs).
+# O resultado tem que ser o mesmo de sempre, mesmo quando a conta da chave
+# de 40 voltas à frente estoura ou é negativa.
+n = 70000
+d: dict[int, int] = {}
+for i in range(n):
+    d[i * 3] = i
+
+# chave calculada antes, numa variável
+s = 0
+for i in range(n):
+    k = (i * 7919) % (3 * n)
+    s += d.get(k, 0)
+print(s)
+
+# i * c cabe, mas (i + 40) * c estoura: o prefetch dá a volta sem parar
+c = 9223372036854775807 / n
+e: dict[int, int] = {}
+for i in range(n):
+    e[i * c] = i
+t = 0
+for i in range(n):
+    if i * c in e:
+        t += e[i * c]
+print(t)
+
+# divisões por número fixo, com chaves negativas
+f: dict[int, int] = {}
+for i in range(-n, n):
+    f[i // 7] = f.get(i // 7, 0) + 1
+    f[-(i / 5)] = f.get(-(i / 5), 0) + i % 3
+print(len(f), f[-10000], f[0], f[2000])
+
+# range com passo, e outra variável do laço
+g: dict[int, int] = {}
+base = 5
+for i in range(0, 4 * n, 2):
+    g[(i << 1) ^ base] = i
+u = 0
+for i in range(4 * n - 2, -1, -2):
+    u += g[(i << 1) ^ base] - i
+print(len(g), u)
