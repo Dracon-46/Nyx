@@ -2245,13 +2245,13 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A conta e (de adianta::buscas) com `var` valendo `iv`, sem conferir
+    /// A conta e (de adianta::buscas) com `var` valendo `valor_i`, sem conferir
     /// estouro: o resultado só serve de palpite para um prefetch. Divisões
     /// só por número fixo, que não é 0 nem -1 (adianta::buscas garante).
-    fn conta_solta(&mut self, e: &Expr, var: &str, iv: &str) -> String {
+    fn conta_solta(&mut self, e: &Expr, var: &str, valor_i: &str) -> String {
         match &e.kind {
             ExprKind::Int(c) => c.to_string(),
-            ExprKind::Var(n) if n == var => iv.to_string(),
+            ExprKind::Var(n) if n == var => valor_i.to_string(),
             ExprKind::Var(n) => {
                 let (slot, _) = self.vars[n].clone();
                 let t = self.new_tmp();
@@ -2259,7 +2259,7 @@ impl<'a> Gen<'a> {
                 t
             }
             ExprKind::Unary(op, x) => {
-                let x = self.conta_solta(x, var, iv);
+                let x = self.conta_solta(x, var, valor_i);
                 let t = self.new_tmp();
                 match op {
                     UnOp::Neg => self.emit(&format!("{} = sub i64 0, {}", t, x)),
@@ -2268,8 +2268,8 @@ impl<'a> Gen<'a> {
                 t
             }
             ExprKind::Binary(op, l, r) => {
-                let a = self.conta_solta(l, var, iv);
-                let b = self.conta_solta(r, var, iv);
+                let a = self.conta_solta(l, var, valor_i);
+                let b = self.conta_solta(r, var, valor_i);
                 let t = self.new_tmp();
                 let inst = match op {
                     BinOp::Add => "add",
@@ -2912,7 +2912,7 @@ impl<'a> Gen<'a> {
             && p.listas.contains(nome)
         {
             let (ls, vs) = (self.vars[nome].0.clone(), self.vars[v].0.clone());
-            let (l, dados, iv, q) = (
+            let (l, dados, valor_i, q) = (
                 self.new_tmp(),
                 self.new_tmp(),
                 self.new_tmp(),
@@ -2920,13 +2920,13 @@ impl<'a> Gen<'a> {
             );
             self.emit(&format!("{} = load ptr, ptr {}", l, ls));
             self.emit(&format!("{} = load ptr, ptr {}{}", dados, l, TB_DADOS));
-            self.emit(&format!("{} = load i64, ptr {}", iv, vs));
+            self.emit(&format!("{} = load i64, ptr {}", valor_i, vs));
             self.emit(&format!(
                 "{} = getelementptr inbounds {}, ptr {}, i64 {}",
                 q,
                 llty(elem),
                 dados,
-                iv
+                valor_i
             ));
             return Some(q);
         }
@@ -2943,14 +2943,14 @@ impl<'a> Gen<'a> {
         let var_slot = self.vars[&r.var].0.clone();
         let idx = match ac {
             Indice::Contador { menos, .. } => {
-                let iv = self.new_tmp();
-                self.emit(&format!("{} = load i64, ptr {}", iv, var_slot));
+                let valor_i = self.new_tmp();
+                self.emit(&format!("{} = load i64, ptr {}", valor_i, var_slot));
                 match base {
-                    None => iv,
+                    None => valor_i,
                     Some(bv) => {
                         let t = self.new_tmp();
                         let op = if menos { "sub" } else { "add" };
-                        self.emit(&format!("{} = {} nsw i64 {}, {}", t, op, iv, bv));
+                        self.emit(&format!("{} = {} nsw i64 {}, {}", t, op, valor_i, bv));
                         t
                     }
                 }

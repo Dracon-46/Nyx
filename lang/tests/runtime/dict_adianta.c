@@ -41,17 +41,26 @@ int main(void) {
     }
     confere(ok, "dict int pede prefetch só com 2^16 lugares ou mais");
     confere(d->adianta == 1, "dict int com 40000 chaves pede prefetch");
-    /* o lugar que o código gerado calcula é o da chave: com a tabela a
-     * menos de um terço, quase toda chave está no primeiro lugar do hash
-     * (as outras, um pouco depois); com um hash diferente, quase nenhuma */
-    int achou = 0;
+    /* o lugar que o código gerado calcula é onde a busca da chave
+     * começa: andando dele para a frente, a chave aparece antes de
+     * qualquer lugar vazio (com um hash diferente, quase nunca) */
+    ok = 1;
+    uint64_t mascara = ((uint64_t)1 << d->bits) - 1;
     for (int64_t k = 0; k < 40000; k++) {
         uint64_t h = (uint64_t)(k * 5) * (nyx_chave1 | 1) + nyx_chave0;
-        uint64_t l = d->lugares[h >> (64 - d->bits)];
-        int64_t *e = (int64_t *)(d->entradas + ((uint32_t)l - 1) * d->tam_entrada);
-        if (l != 0 && e[0] == k * 5) achou++;
+        int achou = 0;
+        for (uint64_t j = h >> (64 - d->bits);; j = (j + 1) & mascara) {
+            uint64_t l = d->lugares[j];
+            if (l == 0) break;
+            int64_t *e = (int64_t *)(d->entradas + ((uint32_t)l - 1) * d->tam_entrada);
+            if (e[0] == k * 5) {
+                achou = e[1] == k;
+                break;
+            }
+        }
+        if (!achou) ok = 0;
     }
-    confere(achou > 30000, "a maioria das chaves está no primeiro lugar do hash");
+    confere(ok, "hash do prefetch é o mesmo do runtime");
 
     NyxDict *t = nyx_dict_new(1, 8);
     static char nomes[40000][8];
