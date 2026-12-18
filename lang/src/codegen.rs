@@ -166,6 +166,8 @@ declare i64 @nyx_str_to_i64(ptr, i64, i64)
 declare double @nyx_str_to_f64(ptr, i64, i64)
 declare i64 @nyx_ord(ptr, i64, i64)
 declare void @nyx_chr(i64, i64, ptr)
+; chr() de 0 a 127: cada byte é ele mesmo (veja \"chr\" em builtin)
+@nyx.ascii = private unnamed_addr constant [128 x i8] c\"\\00\\01\\02\\03\\04\\05\\06\\07\\08\\09\\0A\\0B\\0C\\0D\\0E\\0F\\10\\11\\12\\13\\14\\15\\16\\17\\18\\19\\1A\\1B\\1C\\1D\\1E\\1F\\20\\21\\22\\23\\24\\25\\26\\27\\28\\29\\2A\\2B\\2C\\2D\\2E\\2F\\30\\31\\32\\33\\34\\35\\36\\37\\38\\39\\3A\\3B\\3C\\3D\\3E\\3F\\40\\41\\42\\43\\44\\45\\46\\47\\48\\49\\4A\\4B\\4C\\4D\\4E\\4F\\50\\51\\52\\53\\54\\55\\56\\57\\58\\59\\5A\\5B\\5C\\5D\\5E\\5F\\60\\61\\62\\63\\64\\65\\66\\67\\68\\69\\6A\\6B\\6C\\6D\\6E\\6F\\70\\71\\72\\73\\74\\75\\76\\77\\78\\79\\7A\\7B\\7C\\7D\\7E\\7F\"
 declare void @nyx_erro_indice(i64, i64, i64) noreturn cold
 declare void @nyx_erro_indice_lista(i64, i64, i64) noreturn cold
 declare void @nyx_erro_pop_vazia(i64) noreturn cold
@@ -3518,11 +3520,47 @@ impl<'a> Gen<'a> {
                 ));
             }
             ("chr", _) => {
+                // ASCII (0 a 127): aponta para a tabela fixa @nyx.ascii, sem
+                // chamar o runtime. O resto vai para o runtime, que monta o
+                // UTF-8 ou para o programa se o número não for caractere.
+                let (asc, p, s1, s2) = (
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                    self.new_tmp(),
+                );
+                let (l_asc, l_rt, l_fim) = (
+                    self.new_label("chr_ascii"),
+                    self.new_label("chr_runtime"),
+                    self.new_label("chr_fim"),
+                );
+                self.emit(&format!("{} = icmp ult i64 {}, 128", asc, v.op));
+                self.terminate(&format!(
+                    "br i1 {}, label %{}, label %{}",
+                    asc, l_asc, l_rt
+                ));
+                self.start_block(&l_asc);
+                self.emit(&format!(
+                    "{} = getelementptr inbounds [128 x i8], ptr @nyx.ascii, i64 0, i64 {}",
+                    p, v.op
+                ));
+                self.emit(&format!(
+                    "{} = insertvalue %nyx.str {{ ptr undef, i64 1 }}, ptr {}, 0",
+                    s1, p
+                ));
+                self.terminate(&format!("br label %{}", l_fim));
+                self.start_block(&l_rt);
                 self.emit(&format!(
                     "call void @nyx_chr(i64 {}, i64 {}, ptr %nyx.tmp)",
                     v.op, line
                 ));
-                self.emit(&format!("{} = load %nyx.str, ptr %nyx.tmp", t));
+                self.emit(&format!("{} = load %nyx.str, ptr %nyx.tmp", s2));
+                self.terminate(&format!("br label %{}", l_fim));
+                self.start_block(&l_fim);
+                self.emit(&format!(
+                    "{} = phi %nyx.str [ {}, %{} ], [ {}, %{} ]",
+                    t, s1, l_asc, s2, l_rt
+                ));
             }
             _ => {
                 // str(int), str(float), str(bool)
